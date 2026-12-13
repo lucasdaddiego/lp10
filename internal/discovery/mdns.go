@@ -52,7 +52,8 @@ func lanScoped(ip net.IP) bool {
 }
 
 // Addr is the address to connect to: the IP when known, else the .local host
-// (which the OS resolver handles on macOS).
+// (which the OS resolver handles on macOS). FindLP10 only returns a device
+// with an IP.
 func (d Device) Addr() string {
 	if len(d.IP) > 0 {
 		return d.IP.String()
@@ -99,7 +100,7 @@ func FindLP10(ctx context.Context, nameHint string, timeout time.Duration) (Devi
 	case queryStopped:
 		return early, true
 	case queryTimedOut:
-		return pickLP10(col.devices(), nameHint) // timed out: accept a host-only match too
+		return pickLP10(col.devices(), nameHint) // timed out: accept a non-matching name too
 	}
 	return Device{}, false
 }
@@ -156,7 +157,11 @@ func openQuerySockets() []*net.UDPConn {
 func pickLP10(ds []Device, nameHint string) (Device, bool) {
 	var lp []Device
 	for _, d := range ds {
-		if strings.EqualFold(d.Model, modelLP10) && (len(d.IP) > 0 || d.Host != "") {
+		// An address is required, and devices() sets one only when it is on
+		// the LAN. A host with no A record is not enough: the SRV target is
+		// the responder's to choose, and the OS resolver would dial whatever
+		// that name resolves to.
+		if strings.EqualFold(d.Model, modelLP10) && len(d.IP) > 0 {
 			lp = append(lp, d)
 		}
 	}

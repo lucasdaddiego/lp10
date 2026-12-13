@@ -294,14 +294,15 @@ func TestPickLP10(t *testing.T) {
 	if d1.Name != "Kitchen" || d2.Name != "Kitchen" {
 		t.Errorf("unhinted picks = %q / %q, want deterministic Kitchen", d1.Name, d2.Name)
 	}
-	// a host-only candidate (no A record yet) is still usable via its .local name
+	// a host-only candidate (no LAN A record) is not a device to dial: the
+	// SRV target is the responder's to choose
 	hostOnly := Device{Name: "Living", Model: "LP10", Host: "Living.local"}
-	if d, ok := pickLP10([]Device{hostOnly}, ""); !ok || d.Addr() != "Living.local" {
-		t.Errorf("host-only pick = %+v, %v", d, ok)
+	if d, ok := pickLP10([]Device{hostOnly}, ""); ok {
+		t.Errorf("host-only pick = %+v, want none", d)
 	}
 	// an empty-name LP10 must not hijack a hint: strings.Contains(x, "") is
 	// always true
-	anon := Device{Name: "", Model: "LP10", MAC: "00", Host: "anon.local"}
+	anon := Device{Name: "", Model: "LP10", MAC: "00", IP: net.IPv4(192, 168, 0, 43)}
 	if d, ok := pickLP10([]Device{anon, living}, "Living"); !ok || d.Name != "Living" {
 		t.Errorf("empty-name device hijacked the hint match: got %+v", d)
 	}
@@ -470,6 +471,17 @@ func TestCollectorAcceptsLANAddressesOnly(t *testing.T) {
 	}
 	if _, ok := pickLP10(ds, ""); ok {
 		t.Error("a device with a public address only was picked")
+	}
+	// no A record at all: the SRV target alone (any name, on any network) is
+	// not an address either
+	c = newCollector()
+	c.add([]rr{
+		{name: service, typ: typePTR, target: inst},
+		{name: inst, typ: typeSRV, target: "host.example.com"},
+		{name: inst, typ: typeTXT, txt: []string{"am=LP10"}},
+	})
+	if d, ok := pickLP10(c.devices(), ""); ok {
+		t.Errorf("a device with an SRV name and no A record was picked: %+v", d)
 	}
 	// the first LAN address wins, whatever came before it
 	c = newCollector()
