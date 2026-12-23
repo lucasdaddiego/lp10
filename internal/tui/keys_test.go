@@ -8,7 +8,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 )
 
-// 1 2 3 pick a view outright; e and i open theirs and close it again; ? is
+// 1 2 3 4 pick a view outright; e and i open theirs and close it again; ? is
 // the help page, outside the numbered cycle.
 func TestViewKeys(t *testing.T) {
 	m, _, collect := makeModel(t)
@@ -41,11 +41,11 @@ func TestViewKeys(t *testing.T) {
 	}
 }
 
-// tab steps the three numbered views in order and wraps; from the help page
+// tab steps the four numbered views in order and wraps; from the help page
 // it steps into the cycle rather than staying put.
 func TestTabCyclesTheNumberedViews(t *testing.T) {
 	m, _, _ := makeModel(t)
-	for i, want := range []view{viewEQ, viewDiag, viewPlayer, viewEQ, viewDiag, viewPlayer} {
+	for i, want := range []view{viewEQ, viewDiag, viewSearch, viewPlayer, viewEQ, viewDiag, viewSearch, viewPlayer} {
 		m.key(ke(kTab))
 		if m.view != want {
 			t.Fatalf("tab %d: view %s, want %s", i+1, viewNames[m.view], viewNames[want])
@@ -59,14 +59,14 @@ func TestTabCyclesTheNumberedViews(t *testing.T) {
 }
 
 // The letters of the removed views and toggles — c (services), l (logs),
-// d (night), b (bedtime), t (remaining/total), 4 and 5 (the old view numbers)
+// d (night), b (bedtime), t (remaining/total), 5 (an old view number)
 // — are inert now: no command, no view change, no notice, no timer.
 func TestRemovedLettersAreInert(t *testing.T) {
 	for _, v := range []view{viewPlayer, viewEQ, viewDiag, viewHelp} {
 		m, st, collect := makeModel(t)
 		m.setView(v)
 		before := st.Snap()
-		for _, r := range "cldbtCLDBT45" {
+		for _, r := range "cldbtCLDBT5" {
 			if m.key(kr(r)) {
 				t.Fatalf("%c quit from %s", r, viewNames[v])
 			}
@@ -142,7 +142,7 @@ func TestTranslateKeys(t *testing.T) {
 	}{
 		{tea.Key{Code: tea.KeyEnter}, kEnter},
 		{tea.Key{Code: tea.KeyEscape}, kEsc},
-		{tea.Key{Code: tea.KeyBackspace}, kOther}, // unmapped: no UI action bound
+		{tea.Key{Code: tea.KeyBackspace}, kBackspace},
 		{tea.Key{Code: tea.KeyLeft}, kLeft},
 		{tea.Key{Code: tea.KeyRight}, kRight},
 		{tea.Key{Code: tea.KeyUp}, kUp},
@@ -150,7 +150,8 @@ func TestTranslateKeys(t *testing.T) {
 		{tea.Key{Code: tea.KeyTab}, kTab},
 		{tea.Key{Code: tea.KeyTab, Mod: tea.ModShift}, kTab}, // v2: shift+tab is KeyTab + ModShift; same step
 		{tea.Key{Code: tea.KeySpace, Text: " "}, kRune},
-		{tea.Key{Code: 'a', Mod: tea.ModCtrl}, kOther}, // modified rune: unmapped
+		{tea.Key{Code: 'a', Mod: tea.ModCtrl}, kCtrl}, // a chord, never text
+		{tea.Key{Code: 'a', Mod: tea.ModAlt}, kOther}, // modified rune: unmapped
 	}
 	for _, c := range cases {
 		if got := translate(c.key); got.kind != c.want {
@@ -189,9 +190,11 @@ func TestTranslateKittyShiftedPrintables(t *testing.T) {
 			t.Errorf("translate(%+v) = %+v, want rune %q", c.key, ev, c.want)
 		}
 	}
-	// ctrl/alt-modified printables stay unmapped (they are chords, not text)
+	// ctrl/alt-modified printables are chords, never text
+	if ev := translate(tea.Key{Code: 'q', Text: "q", Mod: tea.ModCtrl}); ev.kind != kCtrl {
+		t.Errorf("ctrl+q = %+v, want kCtrl", ev)
+	}
 	for _, k := range []tea.Key{
-		{Code: 'q', Text: "q", Mod: tea.ModCtrl},
 		{Code: 'q', Text: "q", Mod: tea.ModAlt},
 		{Code: 'q', Text: "q", Mod: tea.ModShift | tea.ModCtrl},
 	} {

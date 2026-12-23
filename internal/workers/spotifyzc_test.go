@@ -130,3 +130,42 @@ func TestZCWorkerNotAdvertised(t *testing.T) {
 		t.Errorf("not advertised: %+v port=%d probeAt=%v", d.SpotifyZC, d.ZCPort, d.ZCProbeAt)
 	}
 }
+
+// The device ID is where songs are sent, so it is recorded only from an
+// endpoint matched to the box by address; the sole-advertiser fallback, with
+// no address, may be someone else's speaker.
+func TestZCWorkerTakesTheDeviceIDOnlyFromTheBox(t *testing.T) {
+	t.Parallel()
+	srv, _ := zcServer(t, `{"status":101,"statusString":"OK","deviceID":"abc123"}`)
+	ip, port, _ := net.SplitHostPort(strings.TrimPrefix(srv.URL, "http://"))
+	for host, tc := range map[string]struct {
+		ep   discovery.SpotifyEndpoint
+		want string
+	}{
+		"198.51.100.21": {discovery.SpotifyEndpoint{Host: "Living.local", Port: atoiOrZero(port), IP: net.ParseIP(ip)}, "abc123"},
+		"198.51.100.22": {discovery.SpotifyEndpoint{Host: ip, Port: atoiOrZero(port)}, ""},
+	} {
+		advertiseZC(t, host, func(string, net.IP) (discovery.SpotifyEndpoint, bool) { return tc.ep, true })
+		d := runZC(t, config.Config{Host: host}, func(d protocol.DiagnosticSnapshot) bool { return d.SpotifyZC != nil })
+		if d.SpotifyZC == nil || d.SpotifyZC.DeviceID != tc.want {
+			t.Errorf("%s: %+v, want device ID %q", host, d.SpotifyZC, tc.want)
+		}
+	}
+}
+
+// Nothing over mDNS: the box is asked on the engines' known ports, and its
+// answer, coming from its own address, supplies the device ID.
+func TestZCDirect(t *testing.T) {
+	srv, _ := zcServer(t, `{"status":101,"statusString":"OK","deviceID":"abc123"}`)
+	ip, port, _ := net.SplitHostPort(strings.TrimPrefix(srv.URL, "http://"))
+	old := zcPorts
+	zcPorts = []int{1, atoiOrZero(port)} // the first is closed
+	defer func() { zcPorts = old }()
+	d := runZC(t, config.Config{Host: ip}, func(d protocol.DiagnosticSnapshot) bool { return d.SpotifyZC != nil })
+	if d.SpotifyZC == nil || d.SpotifyZC.DeviceID != "abc123" || d.ZCPort != atoiOrZero(port) {
+		t.Errorf("direct answer: %+v on port %d", d.SpotifyZC, d.ZCPort)
+	}
+	if _, _, _, ok := zcDirect(context.Background(), nil); ok {
+		t.Error("an unresolved host was asked")
+	}
+}

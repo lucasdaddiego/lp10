@@ -191,6 +191,7 @@ type SpotifyZCInfo struct {
 	LibraryVersion string // the eSDK build, e.g. "3.203.239-g1d6bd565"
 	Version        string // the ZeroConf API version, e.g. "2.9.0"
 	RemoteName     string // the speaker's advertised name
+	DeviceID       string // the Spotify Connect device ID, the one the Web API knows it by
 }
 
 const (
@@ -217,6 +218,7 @@ func parseSpotifyZC(body []byte) (SpotifyZCInfo, bool) {
 		LibraryVersion: zcField(m["libraryVersion"]),
 		Version:        zcField(m["version"]),
 		RemoteName:     zcField(m["remoteName"]),
+		DeviceID:       zcField(m["deviceID"]),
 	}
 	if f, ok := m["status"].(float64); ok && f >= 0 && f < 1e6 {
 		info.Status = int(f)

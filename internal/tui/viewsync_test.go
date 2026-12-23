@@ -2,6 +2,8 @@ package tui
 
 import (
 	"testing"
+
+	"github.com/lucasdaddiego/lp10/internal/protocol"
 )
 
 // The LSSDP and ZeroConf probes are asked nothing the screen will not show:
@@ -33,6 +35,17 @@ func TestSyncViewsQuietsTheProbesOffTheDiagnostics(t *testing.T) {
 		if got := st.ProbeWanted(); got != step.wanted {
 			t.Errorf("on %s the probes wanted=%v, want %v", viewNames[step.v], got, step.wanted)
 		}
+	}
+	// the search view needs the box's Spotify device ID, until it has it
+	m.key(kr('/'))
+	m.dispatch(logicMsg{})
+	if !st.ProbeWanted() {
+		t.Error("the search view should probe while the device ID is unknown")
+	}
+	st.SetSpotifyZC(&protocol.SpotifyZC{DeviceID: "abc"}, 9095)
+	m.dispatch(logicMsg{})
+	if st.ProbeWanted() {
+		t.Error("with the device ID known the search view needs no probes")
 	}
 	if got := collect(); len(got) != 0 {
 		t.Errorf("view changes sent %v down the tunnel", wire(got))

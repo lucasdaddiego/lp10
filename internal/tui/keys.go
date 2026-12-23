@@ -24,6 +24,8 @@ const (
 	kUp
 	kDown
 	kTab // tab and shift-tab alike: both step to the next numbered view
+	kBackspace
+	kCtrl // ctrl and a letter, in r
 	kRune
 )
 
@@ -36,6 +38,9 @@ type keyEvent struct {
 // (shift+tab arrives as KeyTab + ModShift under bubbletea v2 and folds into
 // kTab), printable keys carry their character in Key.Text.
 func translate(k tea.Key) keyEvent {
+	if k.Mod == tea.ModCtrl && k.Code >= 'a' && k.Code <= 'z' {
+		return keyEvent{kind: kCtrl, r: k.Code}
+	}
 	switch k.Code {
 	case tea.KeyEnter:
 		return keyEvent{kind: kEnter}
@@ -51,6 +56,8 @@ func translate(k tea.Key) keyEvent {
 		return keyEvent{kind: kDown}
 	case tea.KeyTab:
 		return keyEvent{kind: kTab}
+	case tea.KeyBackspace:
+		return keyEvent{kind: kBackspace}
 	case tea.KeySpace:
 		return keyEvent{kind: kRune, r: ' '}
 	}
@@ -102,7 +109,7 @@ const pasteMax = 3
 
 // hotkeys are the characters the views act on as a bare key (viewKey,
 // playbackKey, key's q, the diagnostics' u).
-const hotkeys = "123?iIeEqQ np+=-_msSuU"
+const hotkeys = "1234/?iIeEqQ np+=-_msSuU"
 
 // pasteEvents is what a bracketed paste stands for: one rune event per
 // character when every one is a hotkey and there are at most pasteMax, else
@@ -121,7 +128,8 @@ func pasteEvents(s string) []keyEvent {
 	return runeEvents(s)
 }
 
-// key dispatches one key event. The view strip is global — 1-3 and tab
+// key dispatches one key event. The search view goes first: there a letter is
+// text, not a hotkey. Elsewhere the view strip is global — 1-4 and tab
 // switch views, esc (and q, off the player) return to the player, ? toggles
 // the help page, and the letters e / i still open (and close) their view —
 // then the current view takes what is left. Playback keys work from
@@ -130,6 +138,9 @@ func pasteEvents(s string) []keyEvent {
 func (m *model) key(ev keyEvent) (quit bool) {
 	if m.miniMode() {
 		m.view = viewPlayer // only the player is drawn at mini size
+	}
+	if m.view == viewSearch && m.searchKey(ev) {
+		return false
 	}
 	if m.viewKey(ev) {
 		return false
@@ -184,8 +195,11 @@ func (m *model) viewKey(ev keyEvent) bool {
 		return true
 	case kRune:
 		switch ev.r {
-		case '1', '2', '3':
+		case '1', '2', '3', '4':
 			m.setView(view(ev.r - '1'))
+			return true
+		case '/':
+			m.setView(viewSearch)
 			return true
 		case '?':
 			m.toggleView(viewHelp)

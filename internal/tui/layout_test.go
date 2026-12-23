@@ -71,7 +71,7 @@ func TestLayoutInvariants(t *testing.T) {
 	}
 	// 40×58: tall-narrow — the stacked diagnostics render ALL sections.
 	sizes := [][2]int{{25, 70}, {27, 72}, {30, 90}, {32, 100}, {40, 120}, {48, 160}, {22, 64}, {20, 58}, {40, 58}, {18, 60}, {9, 58}, {8, 50}}
-	views := []view{viewPlayer, viewEQ, viewDiag, viewHelp}
+	views := []view{viewPlayer, viewEQ, viewDiag, viewSearch, viewHelp}
 	baseline := &sweep.Report{}
 	baseline.LSSDP.FW = "AR241CP_8530.23.2"
 	baseline.Tunnel.MCU = "23"

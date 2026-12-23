@@ -10,8 +10,11 @@ import (
 	"time"
 	"unsafe"
 
+	tea "charm.land/bubbletea/v2"
+
 	"github.com/lucasdaddiego/lp10/internal/config"
 	"github.com/lucasdaddiego/lp10/internal/protocol"
+	"github.com/lucasdaddiego/lp10/internal/spotify"
 	"github.com/lucasdaddiego/lp10/internal/sweep"
 	"github.com/lucasdaddiego/lp10/internal/workers"
 )
@@ -41,7 +44,7 @@ const (
 var actions = []string{"prev", "toggle", "next"}
 
 // view is which screen the frame shows. Exactly one is up at a time: the
-// player, or one of the two others reached by number, letter or tab — and
+// player, or one of the three others reached by number, letter or tab — and
 // the help page behind ?. The header's view strip names them in this order.
 type view int
 
@@ -49,15 +52,16 @@ const (
 	viewPlayer view = iota
 	viewEQ
 	viewDiag
+	viewSearch
 	viewHelp
 )
 
-// numberedViews is how many views the 1-3 keys (and tab) reach; help sits
+// numberedViews is how many views the 1-4 keys (and tab) reach; help sits
 // outside the cycle and behind ? alone.
-const numberedViews = 3
+const numberedViews = 4
 
 // viewNames labels the view strip, in view order.
-var viewNames = [...]string{"player", "equalizer", "diagnostics", "help"}
+var viewNames = [...]string{"player", "equalizer", "diagnostics", "search", "help"}
 
 // miniMode reports whether the terminal is too small for the dashboard, so only
 // the one-line mini view renders (no EQ pane). Key dispatch and syncViews
@@ -114,6 +118,12 @@ type model struct {
 	sleepAt     time.Time
 	sleepPreset int
 
+	// the search view (search.go): the Spotify client and what is on screen
+	sp     *spotify.Client
+	search searchState
+	// pending are commands a key handler wants run; dispatch hands them over
+	pending []tea.Cmd
+
 	rows, cols   int
 	cellW, cellH int // terminal cell size in device px (0 if unknown); squares the art box
 	curTitle     string
@@ -139,6 +149,7 @@ func newModel(st *protocol.State, cfg config.Config, cmds chan workers.Command) 
 		st: st, cfg: cfg, cmds: cmds,
 		focus: 1,
 		flash: map[string]time.Time{},
+		sp:    spotify.New(""), // Run swaps in the one with the saved login
 	}
 	m.cellW, m.cellH = cellPixelSize() // refreshed on every resize; squares the art box
 	// The window title rides every tea.View, so seed it before the first frame —

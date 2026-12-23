@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-// The header's view strip names the three views with the one on show lit,
+// The header's view strip names the four views with the one on show lit,
 // shortens the names, then falls back to bare numerals when even those do not
 // fit, and disappears below that.
 func TestViewStripAdaptsToWidth(t *testing.T) {
@@ -17,12 +17,12 @@ func TestViewStripAdaptsToWidth(t *testing.T) {
 		room int
 		want string
 	}{
-		{36, "1 player  2 equalizer  3 diagnostics"},
-		{35, "1 play  2 eq  3 diag"},
-		{20, "1 play  2 eq  3 diag"},
-		{19, "1  2  3"},
-		{7, "1  2  3"},
-		{6, ""},
+		{46, "1 player  2 equalizer  3 diagnostics  4 search"},
+		{45, "1 play  2 eq  3 diag  4 search"},
+		{30, "1 play  2 eq  3 diag  4 search"},
+		{29, "1  2  3  4"},
+		{10, "1  2  3  4"},
+		{9, ""},
 	}
 	for _, c := range cases {
 		s, w := m.viewStrip(c.room)
@@ -45,11 +45,11 @@ func TestViewStripAdaptsToWidth(t *testing.T) {
 		t.Errorf("help lights no view: %q", s)
 	}
 	// every view's header carries the strip, and the frame keeps its width
-	for _, v := range []view{viewPlayer, viewEQ, viewDiag, viewHelp} {
+	for _, v := range []view{viewPlayer, viewEQ, viewDiag, viewSearch, viewHelp} {
 		m.view = v
 		m.rows, m.cols = 40, 120
 		lines := strings.Split(clean(render(t, m)), "\n")
-		if !strings.Contains(lines[1], "1 player  2 equalizer  3 diagnostics") {
+		if !strings.Contains(lines[1], "1 player  2 equalizer  3 diagnostics  4 search") {
 			t.Errorf("view %s header lacks the strip: %q", viewNames[v], lines[1])
 		}
 	}
@@ -58,12 +58,12 @@ func TestViewStripAdaptsToWidth(t *testing.T) {
 // The help page lists every view's keys and names no removed view or key.
 func TestHelpViewListsKeys(t *testing.T) {
 	m, _, _ := makeModel(t)
-	m.rows, m.cols = 44, 120
+	m.rows, m.cols = 50, 120
 	m.key(kr('?'))
 	out := clean(render(t, m))
 	for _, want := range []string{
-		"── views", "── player", "── equalizer", "── diagnostics", "── everywhere",
-		"1 · 2 · 3", "player · equalizer · diagnostics", "play / pause", "next · previous track",
+		"── views", "── player", "── equalizer", "── diagnostics", "── search", "── everywhere",
+		"1 · 2 · 3 · 4", "player · equalizer · diagnostics · search", "play / pause", "next · previous track",
 		"mute (in the device: the level stays where it is)", "sleep timer", "ask the vendor's manifest about updates",
 		"esc · q · ? back to the player",
 	} {

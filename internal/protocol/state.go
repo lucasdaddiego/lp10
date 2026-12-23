@@ -74,6 +74,9 @@ type State struct {
 	zcPort    int
 	zcProbeAt time.Time
 	zcOKAt    time.Time
+	// zcDevice is the engine's Spotify Connect device ID, kept through later
+	// unanswered probes: it names the box, not the engine's current state.
+	zcDevice string
 
 	// firmware update check: the TUI raises otaWant when u is pressed in the
 	// diagnostics, the OTA worker takes it — otaBusy from then until its
@@ -114,6 +117,9 @@ type LSSDPInfo struct {
 // build. Strings are control-stripped on the way in.
 type SpotifyZC struct {
 	StatusString, ActiveUser, LibraryVersion string
+	// DeviceID is set only when the answer is certainly this box's (see
+	// workers.zcWorker): songs are sent to it.
+	DeviceID string
 }
 
 // OTAInfo is the vendor manifest's verdict on the device's firmware, as last
@@ -595,8 +601,19 @@ func (st *State) SetSpotifyZC(info *SpotifyZC, port int) {
 		return
 	}
 	st.zc = &SpotifyZC{StatusString: printable(info.StatusString), ActiveUser: printable(info.ActiveUser),
-		LibraryVersion: printable(info.LibraryVersion)}
+		LibraryVersion: printable(info.LibraryVersion), DeviceID: printable(info.DeviceID)}
 	st.zcOKAt = now
+	if st.zc.DeviceID != "" {
+		st.zcDevice = st.zc.DeviceID
+	}
+}
+
+// SpotifyDevice is the Spotify Connect device ID of the box lp10 is connected
+// to, or "" until its engine has answered once.
+func (st *State) SpotifyDevice() string {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.zcDevice
 }
 
 // SetProbeQuiet tells the probe workers whether their answers are on screen
