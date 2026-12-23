@@ -34,7 +34,7 @@ var diagFooters = []string{
 	"live · u asks the vendor about updates · esc player · ? help",
 	"u asks the vendor about updates · esc player · ? help",
 	"u asks the vendor · esc player · ? help",
-	"u asks the vendor · ? help",
+	"esc player · ? help",
 	"? help",
 }
 

@@ -167,7 +167,13 @@ func (m *model) viewContent() string {
 func (m *model) windowRows(now time.Time, W int) []string {
 	s := m.st.Snap()
 	m.barOn = m.rows >= barMinRows && m.view != viewPlayer && s.Connected && !m.idle(s, now)
-	out := []string{m.headerRow(s, now, W), m.noticeRow(now, W)}
+	notice := m.noticeRow(now, W)
+	// A command that did not get through is said on the page it was pressed
+	// on. The player and the system view have their own row for it.
+	if text := hiccup(s, now); text != "" && m.view != viewPlayer && m.view != viewDiag {
+		notice = m.sty.pens().red.render(Clip(text, W))
+	}
+	out := []string{m.headerRow(s, now, W), notice}
 	var body []string
 	switch m.view {
 	case viewEQ:

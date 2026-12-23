@@ -152,19 +152,29 @@ func resolveDevice(ctx context.Context, cfg config.Config, find, fallback finder
 	//
 	// The search takes any LP10 when no name is set. With the box off and a
 	// second LP10 on the LAN it would find that one, and the keys would then
-	// drive the wrong room: a find whose MAC is not the startup one's is
-	// refused. A MAC unknown on either side (the LSSDP answer has none)
-	// cannot tell them apart and passes.
-	startMAC := ""
+	// drive the wrong room: a find that is not the startup box is refused.
+	// The MAC tells them apart. With a MAC unknown on either side (the LSSDP
+	// answer has none) the name does. A find that gives neither to compare
+	// passes: nothing says it is another box.
+	var start discovery.Device
+	sameBox := func(dev discovery.Device) bool {
+		switch {
+		case start.MAC != "" && dev.MAC != "":
+			return strings.EqualFold(dev.MAC, start.MAC)
+		case start.Name != "" && dev.Name != "":
+			return strings.EqualFold(dev.Name, start.Name)
+		}
+		return true
+	}
 	cfg.Rediscover = func(ctx context.Context) (string, bool) {
 		dev, ok := search(ctx)
-		if !ok || (startMAC != "" && dev.MAC != "" && !strings.EqualFold(dev.MAC, startMAC)) {
+		if !ok || !sameBox(dev) {
 			return "", false
 		}
 		return protocol.Printable(dev.Addr()), true // stripped like the startup host below
 	}
 	if dev, ok := search(ctx); ok {
-		startMAC = dev.MAC
+		start = dev
 		// Addr() can fall back to the raw SRV target when no A record arrived,
 		// which is as attacker-controllable as the label below — strip it the
 		// same way (it reaches the diag overlay's host readout).

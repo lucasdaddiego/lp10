@@ -1993,7 +1993,9 @@ login is the optional one to Spotify's Web API (item 7), which never reaches the
    The refresh token stays in the state dir (`spotify.json`, mode 0600); nothing of it is sent to the box.
 
 - **Discovery:** startup mDNS for the **`am=LP10`** advertisement resolves the current IP, with LSSDP as the fallback
-  and the configured host after that — so a changed DHCP lease never needs a config edit.
+  and the configured host after that — so a changed DHCP lease never needs a config edit. After three failed dials
+  of the tunnel in a row the same search runs again, at most once every 30 s, and `lp10` moves to the new address
+  only when the answer is the startup box (the same MAC, or the same name when a MAC is unknown).
 - **Views** (one at a time, `1`–`4` / `tab`): *playing* (now-playing, transport, volume and mute; from the tunnel
   alone the title shows from the next track change on, with no cover, seek bar or position — with the Spotify login
   of item 7 come the cover, a position bar that `←` / `→` move by 10 s, the title of a song joined midway and the next

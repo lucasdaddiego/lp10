@@ -22,6 +22,11 @@ const (
 	columnMinW   = 38 // the columns the song keeps beside a cover
 	coverGap     = 3
 	upNextMax    = 10 // in the song's own column, when there is no cover
+	// playerMaxW is the widest the song's page gets. A wider window centres
+	// it: a row is read across, and past this a title, who it is by and the
+	// length are too far apart to be one row, and the position is a line
+	// across the room.
+	playerMaxW = 100
 )
 
 // untitledHint stands in for a title the device has not given: the tunnel
@@ -58,12 +63,22 @@ func (m *model) stateText(s protocol.Snapshot) string {
 	return word
 }
 
+// hiccup is what went wrong a moment ago while the device is connected (a
+// command that did not get through), or "". Not reaching the device at all is
+// told by the header and the lines under "connecting…".
+func hiccup(s protocol.Snapshot, now time.Time) string {
+	if s.Error == "" || !s.Connected || now.Sub(s.ErrorAt) >= ErrorDisplayDuration {
+		return ""
+	}
+	return GL["warn"] + " " + friendlyError(s.Error)
+}
+
 func (m *model) renderMini(s protocol.Snapshot, now time.Time) string {
 	ps := m.sty.pens()
 	room := m.cols - 1
 	switch {
-	case s.Error != "" && s.Connected && now.Sub(s.ErrorAt) < ErrorDisplayDuration:
-		return ps.red.render(Clip(GL["warn"]+" "+friendlyError(s.Error), room))
+	case hiccup(s, now) != "":
+		return ps.red.render(Clip(hiccup(s, now), room))
 	case !s.Connected:
 		return ps.dim.render(Clip(GL["note"]+" connecting to LP10…", room))
 	case m.idle(s, now):
@@ -84,41 +99,74 @@ var playerHints = []string{
 	"space play · ←→ seek · ↑↓ vol · ? help · q quit",
 }
 
+// playerHintsNoSeek are playerHints while Spotify has not named the song:
+// there is no position to move through, and ←→ would only say so.
+var playerHintsNoSeek = []string{
+	"space play/pause · n p next/previous · ↑↓ volume · m mute · / search · ? help · q quit",
+	"space play/pause · ↑↓ volume · m mute · / search · ? help · q quit",
+	"space play · ↑↓ vol · m mute · ? help · q quit",
+}
+
+// playerHintsAway are the footer with no device to send a key to: the system
+// view says what answers and what does not.
+var playerHintsAway = []string{
+	"4 system: what answers and what does not · ? help · q quit",
+	"4 system · ? help · q quit",
+	"? help · q quit",
+}
+
+// playerFooter picks the footer's hints for what the keys can do now.
+func (m *model) playerFooter(s protocol.Snapshot) []string {
+	switch {
+	case !s.Connected:
+		return playerHintsAway
+	case m.scroll%160 >= 120: // ticks are 100 ms
+		return playerHintsRare
+	case m.now.pb == nil:
+		return playerHintsNoSeek
+	}
+	return playerHints
+}
+
 var playerHintsRare = []string{
 	"n p next/previous · m mute · s sleep timer · S cancel it · tab next view · l Spotify login",
 	"n p next/previous · m mute · s sleep timer · tab next view",
 	"n p next/previous · m mute · s sleep timer",
 }
 
-// renderPlayer is the player's body.
-func (m *model) renderPlayer(s protocol.Snapshot, now time.Time, W int) []string {
-	hints := playerHints
-	if m.scroll%160 >= 120 { // ticks are 100 ms
-		hints = playerHintsRare
-	}
-	tail := []string{"", m.footer(hints, W)}
-	// Red is for a hiccup while connected. Not reaching the device at all is
-	// told by the header and the lines under "connecting…".
-	if s.Error != "" && s.Connected && now.Sub(s.ErrorAt) < ErrorDisplayDuration {
-		tail[0] = m.sty.pens().red.render(Clip(GL["warn"]+" "+friendlyError(s.Error), W))
+// renderPlayer is the player's body. The footer and the clock of an idle box
+// have the window's width; the song's page has playerMaxW at the most.
+func (m *model) renderPlayer(s protocol.Snapshot, now time.Time, full int) []string {
+	tail := []string{"", m.footer(m.playerFooter(s), full)}
+	if text := hiccup(s, now); text != "" {
+		tail[0] = m.sty.pens().red.render(Clip(text, full))
 	}
 	h := m.bodyRows() - len(tail)
 	if m.idle(s, now) {
-		return frameBody(m.renderIdle(s, now, W, h), tail, m.bodyRows(), false)
+		return frameBody(m.renderIdle(s, now, full, h), tail, m.bodyRows(), false)
 	}
-	artW, artH := m.coverSize(W, h)
-	if artW == 0 {
-		return frameBody(m.playerColumn(s, now, W, h, true), tail, m.bodyRows(), true)
+	W := min(full, playerMaxW)
+	var rows []string
+	if artW, artH := m.coverSize(W, h); artW == 0 {
+		rows = m.playerColumn(s, now, W, h, true)
+	} else {
+		colW := W - artW - coverGap
+		art := m.artColumn(s, artW, artH)
+		col := frameBody(m.playerColumn(s, now, colW, artH, false), nil, artH, true)
+		rows = make([]string, artH)
+		for i := range rows {
+			rows[i] = padVis(art[i], artW) + spaces(coverGap) + col[i]
+		}
+		if s.Connected {
+			rows = append(rows, m.upNextWide(W, h-artH)...)
+		}
 	}
-	colW := W - artW - coverGap
-	art := m.artColumn(s, artW, artH)
-	col := frameBody(m.playerColumn(s, now, colW, artH, false), nil, artH, true)
-	rows := make([]string, artH)
-	for i := range rows {
-		rows[i] = padVis(art[i], artW) + spaces(coverGap) + col[i]
-	}
-	if s.Connected {
-		rows = append(rows, m.upNextWide(W, h-artH)...)
+	if lead := spaces((full - W) / 2); lead != "" {
+		for i, row := range rows {
+			if row != "" {
+				rows[i] = lead + row
+			}
+		}
 	}
 	return frameBody(rows, tail, m.bodyRows(), true)
 }
@@ -190,12 +238,8 @@ func (m *model) playerColumn(s protocol.Snapshot, now time.Time, w, h int, next 
 		ps := m.sty.pens()
 		out = append(out, "", "", ps.dim.render("Up next"))
 		for _, t := range m.now.next[:min(room, len(m.now.next), upNextMax)] {
-			title := Clip(t.Name, w)
-			row := ps.txt.render(title)
-			if left := w - DispW(title) - 2; left >= 6 {
-				row += "  " + ps.dmr.render(Clip(t.Artists, left))
-			}
-			out = append(out, row)
+			name, by, length := trackCells(t, w) // a song reads as in the wide list
+			out = append(out, ps.txt.render(name)+ps.dim.render(by)+"  "+ps.dmr.render(length))
 		}
 	}
 	return out
@@ -225,16 +269,17 @@ func (m *model) songLines(g *song, w int) []string {
 // connectingLines say what lp10 is waiting for. The LSSDP probe needs no
 // tunnel, so it can tell a box that is up from one that is not there. The
 // lines wrap: beside the figure the column is narrow, and the half that a
-// clip would cut is the half that says what is wrong.
+// clip would cut is the half that says what is wrong. The rows are evened
+// out, so the port does not sit alone under the sentence about it.
 func (m *model) connectingLines(s protocol.Snapshot, w int) []string {
 	ps := m.sty.pens()
 	out := []string{ps.bri.render(Clip("connecting to LP10…", w))}
 	if s.Error != "" {
-		out = append(out, wrapped(ps.dim, friendlyError(s.Error), w)...)
+		out = append(out, balanced(ps.dim, friendlyError(s.Error), w)...)
 	}
 	switch {
 	case s.LSSDPAlive && time.Since(s.LSSDPAt) < lssdpFresh:
-		out = append(out, wrapped(ps.dmr, "device is up on the LAN · :2018 not answering yet", w)...)
+		out = append(out, balanced(ps.dmr, "device is up on the LAN · :2018 not answering yet", w)...)
 	case !s.LSSDPProbeAt.IsZero():
 		out = append(out, wrapped(ps.dmr, "device not answering on the LAN", w)...)
 	}

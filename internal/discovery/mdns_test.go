@@ -489,6 +489,17 @@ func TestCollectorAcceptsLANAddressesOnly(t *testing.T) {
 	if d, ok := pickLP10(c.devices(), ""); ok {
 		t.Errorf("a device with an SRV name and no A record was picked: %+v", d)
 	}
+	// addresses no dial would use do not fill the host's quota: the real one
+	// still counts after more of them than a host may keep
+	c = newCollector()
+	flood := append([]rr(nil), base...)
+	for i := range maxHostAddrs + 1 {
+		flood = append(flood, rr{name: "Living.local", typ: typeA, ip: net.IPv4(203, 0, 113, byte(i+1))})
+	}
+	c.add(append(flood, rr{name: "Living.local", typ: typeA, ip: net.IPv4(192, 168, 1, 40)}))
+	if d, ok := pickLP10(c.devices(), ""); !ok || d.Addr() != "192.168.1.40" {
+		t.Errorf("a LAN address after %d public ones = %+v %v, want it picked", maxHostAddrs+1, d, ok)
+	}
 	// a routable LAN address wins over a link-local one, whatever the order:
 	// the box advertises its 169.254 address first (seen live 2026-12-23)
 	public := rr{name: "Living.local", typ: typeA, ip: net.IPv4(203, 0, 113, 9)}

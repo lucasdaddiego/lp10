@@ -210,7 +210,7 @@ func (m *model) searchEnter() {
 	default:
 		query := strings.TrimSpace(s.query)
 		switch {
-		case query == "":
+		case query == "", m.spotifyHeld():
 		case query == s.found && len(s.results) > 0:
 			m.playSelected()
 		default:
@@ -263,6 +263,9 @@ func (m *model) playSelected() {
 
 // queueSelected lines the selected song up after the one that is playing.
 func (m *model) queueSelected() {
+	if m.spotifyHeld() {
+		return
+	}
 	if device := m.sendTo(); device != "" {
 		track, sp := m.search.results[m.search.sel], m.sp
 		m.request(func(ctx context.Context) tea.Msg {
@@ -299,17 +302,17 @@ func (m *model) searchMsg(msg tea.Msg) {
 		}
 		s.busy = false
 		if msg.err != nil {
-			m.failNotice(requestError(msg.err), "")
+			m.failNotice(m.asked(msg.err), "")
 			return
 		}
 		s.results, s.found, s.sel = msg.tracks, msg.query, 0
 	case playDoneMsg:
 		s.sending = false
-		m.failNotice(requestError(msg.err), "sent to "+m.cfg.Name+" · "+msg.track.Name)
+		m.failNotice(m.asked(msg.err), "sent to "+m.cfg.Name+" · "+msg.track.Name)
 		m.pollSoon(time.Now())
 	case queueDoneMsg:
 		s.sending = false
-		m.failNotice(requestError(msg.err), "queued · "+msg.track.Name)
+		m.failNotice(m.asked(msg.err), "queued · "+msg.track.Name)
 		m.now.next = nil // so the next look reads the list again
 		m.pollSoon(time.Now())
 	case loginDoneMsg:
@@ -319,6 +322,27 @@ func (m *model) searchMsg(msg tea.Msg) {
 		s.login, s.cancel = nil, nil
 		m.failNotice(msg.err, "logged in to Spotify")
 	}
+}
+
+// asked words a request's error for the notice line, and keeps the wait when
+// the error is Spotify's 429: a search, a play, a queue or a seek within it
+// is not sent (spotifyHeld), as the look at the playback is not.
+func (m *model) asked(err error) error {
+	if wait, ok := errors.AsType[*spotify.WaitError](err); ok {
+		m.now.waitUntil = time.Now().Add(wait.After)
+	}
+	return requestError(err)
+}
+
+// spotifyHeld reports, with a notice, a wait Spotify asked for that is not
+// over: sending again inside it only makes the wait longer.
+func (m *model) spotifyHeld() bool {
+	left := time.Until(m.now.waitUntil)
+	if left <= 0 {
+		return false
+	}
+	m.notifyWarn((&spotify.WaitError{After: left.Truncate(time.Second) + time.Second}).Error(), noticeForFail)
+	return true
 }
 
 // requestError words the one error that is not Spotify's own.
@@ -358,6 +382,26 @@ func wrapped(p pen, text string, W int) []string {
 		rows[i] = p.render(Clip(r, W))
 	}
 	return rows
+}
+
+// balanced is wrapped with the rows evened out: the narrowest width that
+// needs no more rows, so a last word does not sit alone under a full row.
+func balanced(p pen, text string, W int) []string {
+	rows := func(w int) int { // 0 when a word is wider than w
+		n := 0
+		for r := range strings.SplitSeq(ansi.Wordwrap(text, w, ""), "\n") {
+			if DispW(r) > w {
+				return 0
+			}
+			n++
+		}
+		return n
+	}
+	w, n := W, rows(W)
+	for n > 1 && w > 1 && rows(w-1) == n {
+		w--
+	}
+	return wrapped(p, text, w)
 }
 
 // inputRow is a labelled text field with a caret. A text wider than the row

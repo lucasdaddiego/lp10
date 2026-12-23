@@ -299,10 +299,19 @@ func (c *collector) add(recs []rr) {
 				}
 			}
 		case typeA:
-			// each address once: the box answers every resend with the same ones
-			if ip, key := r.ip.To4(), dnsKey(r.name); ip != nil && room(c.a, key) &&
-				len(c.a[key]) < maxHostAddrs && !slices.ContainsFunc(c.a[key], ip.Equal) {
+			// each address once: the box answers every resend with the same
+			// ones. A full host still takes a LAN address in place of one no
+			// dial would use (dialable), so such addresses cannot keep the
+			// real one out. They are kept until then: a host that names only
+			// those is dropped whole, which a host with no address is not.
+			ip, key := r.ip.To4(), dnsKey(r.name)
+			if ip == nil || !room(c.a, key) || slices.ContainsFunc(c.a[key], ip.Equal) {
+				break
+			}
+			if len(c.a[key]) < maxHostAddrs {
 				c.a[key] = append(c.a[key], ip)
+			} else if i := slices.IndexFunc(c.a[key], func(a net.IP) bool { return !lanScoped(a) }); i >= 0 && lanScoped(ip) {
+				c.a[key][i] = ip
 			}
 		}
 	}

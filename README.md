@@ -234,7 +234,8 @@ the Accessibility grant this needs.
 The player adapts to the window: the cover beside the song when there is room
 (about 12 rows by 60 columns) — a third of the width and 16 rows at the most,
 with what is up next under both, across the whole width — the song alone below
-that, and a one-line **mini** view below 9 rows / 58 cols.
+that, and a one-line **mini** view below 9 rows / 58 cols. The song's page is
+100 columns wide at the most; a wider window centres it.
 
 There's no mouse support — lp10 is keyboard-only, so the terminal's native
 text selection and scrolling stay untouched.
@@ -452,7 +453,8 @@ framing and no auth (TEARDOWN §6.3):
 - **What leaves the LAN.** Spotify's part, once logged in: your searches,
   the songs you start or queue, a look at the playback state on each change and
   every ten seconds while Spotify may be playing (every minute while paused),
-  and the covers. Otherwise only `u` in the system view (one manifest
+  with it the queue (when the song is new, or the list is empty or older than
+  30 seconds), and the covers. Otherwise only `u` in the system view (one manifest
   request) and `lp10 sweep` (the manifest, the vendor's app index and one
   `HEAD` of the newest bundle). Each manifest request carries a random synthetic
   `deviceId`, never the box's MAC or serial. Nothing else lp10 does reaches
@@ -503,7 +505,9 @@ blocks on a missing device. The lease can also change while lp10 runs (a power
 cut restarts the box): after three failed dials of the tunnel in a row lp10
 runs the same search again, at most once every 30 seconds while the tunnel stays
 down, and moves to the address the box answers at now — the system view shows
-it. An address a responder advertises is used only when
+it. It moves only to the box it started with: an answer with another MAC, or
+with another name when one side has no MAC (LSSDP gives none), is refused, so a
+second LP10 never takes the keys of the first. An address a responder advertises is used only when
 it is on the LAN (private or link-local): a rogue responder cannot send lp10 —
 or `lp10 sweep`'s scan of every port — to a public host, and the sweep prints
 its target before it dials anything. Set `discover = false` to pin `host` (an

@@ -181,7 +181,8 @@ func scanPorts(ctx context.Context, host string, s scanSpec) (open []int, debugC
 	close(ports)
 	wg.Wait()
 	if fatal == nil && ctx.Err() == nil {
-		open = append(open, recheckPorts(ctx, ip, redial, s, open)...)
+		found, reset := recheckPorts(ctx, ip, redial, s, open)
+		open, refused = append(open, found...), refused || reset
 		if ctx.Err() != nil { // the budget cut the recheck: a missed known port is unconfirmed
 			fatal = fmt.Errorf("scan cut off: the recheck of the known ports ran past %s", s.budget)
 		}
@@ -203,12 +204,13 @@ func scanPorts(ctx context.Context, host string, s scanSpec) (open []int, debugC
 
 // recheckPorts dials each of s.recheck the fast pass did not find open — in
 // parallel, there are a dozen — up to s.recheckTries times with
-// s.recheckTimeout, and returns the ones that accepted.
-func recheckPorts(ctx context.Context, ip string, dial func(context.Context, string, string) (net.Conn, error), s scanSpec, open []int) []int {
+// s.recheckTimeout, and returns the ones that accepted, and whether one
+// refused: a reset here is an answer from the host as much as one in the fast
+// pass is.
+func recheckPorts(ctx context.Context, ip string, dial func(context.Context, string, string) (net.Conn, error), s scanSpec, open []int) (found []int, refused bool) {
 	var (
-		mu    sync.Mutex
-		found []int
-		wg    sync.WaitGroup
+		mu sync.Mutex
+		wg sync.WaitGroup
 	)
 	for _, p := range s.recheck {
 		if p < s.lo || p > s.hi || slices.Contains(open, p) {
@@ -226,6 +228,11 @@ func recheckPorts(ctx context.Context, ip string, dial func(context.Context, str
 					mu.Unlock()
 					return
 				}
+				if errors.Is(err, syscall.ECONNREFUSED) {
+					mu.Lock()
+					refused = true // closed, and said so: the host is there
+					mu.Unlock()
+				}
 				if ctx.Err() != nil {
 					return
 				}
@@ -233,7 +240,7 @@ func recheckPorts(ctx context.Context, ip string, dial func(context.Context, str
 		})
 	}
 	wg.Wait()
-	return found
+	return found, refused
 }
 
 // portClosed says a connect's failure is the port's answer: refused (a reset)

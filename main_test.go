@@ -100,7 +100,16 @@ func TestRediscoverRefusesAnotherBox(t *testing.T) {
 	}
 	found = discovery.Device{Name: "Living", IP: net.IPv4(192, 168, 1, 58)}
 	if host, ok := cfg.Rediscover(context.Background()); !ok || host != "192.168.1.58" {
-		t.Errorf("an answer with no MAC = %q %v, want it taken", host, ok)
+		t.Errorf("an answer with no MAC and the same name = %q %v, want it taken", host, ok)
+	}
+	// the LSSDP answer has no MAC: the name is what is left to tell by
+	found = discovery.Device{Name: "Kitchen", IP: net.IPv4(192, 168, 1, 77)}
+	if host, ok := cfg.Rediscover(context.Background()); ok || host != "" {
+		t.Errorf("another box with no MAC = %q %v, want it refused", host, ok)
+	}
+	found = discovery.Device{IP: net.IPv4(192, 168, 1, 59)}
+	if host, ok := cfg.Rediscover(context.Background()); !ok || host != "192.168.1.59" {
+		t.Errorf("an answer with nothing to compare = %q %v, want it taken", host, ok)
 	}
 }
 

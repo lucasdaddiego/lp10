@@ -253,7 +253,7 @@ func (m *model) dispatch(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.coverAnswer(msg)
 		return m, nil
 	case seekDoneMsg:
-		m.failNotice(requestError(msg.err), "")
+		m.failNotice(m.asked(msg.err), "")
 		// Only now has Spotify taken the seek (or refused it): a look sent
 		// with the request could come back with the place from before it.
 		m.pollSoon(time.Now())

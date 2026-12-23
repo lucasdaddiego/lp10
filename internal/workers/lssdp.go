@@ -1,4 +1,5 @@
-// The LSSDP liveness worker: a one-datagram probe of the device's own UDP:1800
+// The LSSDP liveness worker: a probe (one M-SEARCH, sent three times across
+// the window against a lost datagram) of the device's own UDP:1800
 // responder, which answers with no tunnel and no auth — so it still works while
 // :2018 is refusing lp10 or silent. It runs fast while disconnected (that's
 // when "is the device even there?" matters) and slowly while connected, just

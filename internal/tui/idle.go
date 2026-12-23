@@ -50,6 +50,10 @@ func bigClock(now time.Time) []string {
 // box always runs.
 const wakeHint = "press / to find a song · or start one on Spotify, AirPlay or Bluetooth"
 
+// wakeHints are wakeHint and its shorter forms, widest first: a hint cut
+// short ends in half a name.
+var wakeHints = []string{wakeHint, "press / to find a song · or start one from an app", "press / to find a song"}
+
 // renderIdle is the player's body when nothing plays: the clock when there is
 // room for it, then what is paused, or what would wake the box.
 func (m *model) renderIdle(s protocol.Snapshot, now time.Time, W, h int) []string {
@@ -61,7 +65,13 @@ func (m *model) renderIdle(s protocol.Snapshot, now time.Time, W, h int) []strin
 		}
 		mid = append(mid, "")
 	}
-	what, how := "nothing playing", wakeHint
+	what, how := "nothing playing", wakeHints[len(wakeHints)-1]
+	for _, hint := range wakeHints {
+		if DispW(hint) <= W {
+			how = hint
+			break
+		}
+	}
 	if label := m.playing(s, now).label(); label != "" {
 		what, how = "paused · "+label, "press space to go on"
 	} else if s.Paused {

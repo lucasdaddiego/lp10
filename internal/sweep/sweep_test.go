@@ -576,6 +576,22 @@ func TestScanOfASilentHostIsNotAnInventory(t *testing.T) {
 	if open, debug, err := scanPorts(context.Background(), "192.0.2.13", spec); err != nil || !slices.Equal(open, []int{2018}) || !debug {
 		t.Errorf("one accept on the recheck = %v, debug checked %v, %v; want 2018 and a complete scan", open, debug, err)
 	}
+	// one reset, heard only by the recheck: as much an answer as one in the
+	// fast pass
+	tries = 0
+	spec.dial = fakeDial(func(_ context.Context, port int) (net.Conn, error) {
+		if port == 2018 {
+			mu.Lock()
+			defer mu.Unlock()
+			if tries++; tries > 1 {
+				return nil, &net.OpError{Op: "dial", Net: "tcp", Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}
+			}
+		}
+		return dropped()
+	})
+	if open, debug, err := scanPorts(context.Background(), "192.0.2.13", spec); err != nil || len(open) != 0 || !debug {
+		t.Errorf("one reset on the recheck = %v, debug checked %v, %v; want a complete, empty scan", open, debug, err)
+	}
 }
 
 // The host resolves once, to an IPv4 address when it has one. A link-local

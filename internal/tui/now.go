@@ -230,6 +230,19 @@ func (m *model) request(f func(context.Context) tea.Msg) {
 	})
 }
 
+// lookAgain sets when the next look is due: soon while the song plays, now
+// and then while it is paused, and not at all once the clock has the screen
+// (the next change on the tunnel asks again).
+func (n *nowState) lookAgain(now time.Time) {
+	n.due = now.Add(pollPlaying)
+	if !n.running {
+		n.due = now.Add(pollPaused)
+		if now.Sub(n.quietSince) > clockAfter {
+			n.due = time.Time{}
+		}
+	}
+}
+
 // nowAnswer takes Spotify's answer.
 func (m *model) nowAnswer(msg nowMsg, now time.Time) {
 	n := &m.now
@@ -251,7 +264,9 @@ func (m *model) nowAnswer(msg nowMsg, now time.Time) {
 	}
 	n.failed = false
 	if msg.pb == nil || msg.pb.DeviceID != n.device {
-		// nothing loaded, or it plays somewhere else
+		// nothing loaded, or it plays somewhere else. While the box is paused
+		// too, Spotify is left alone: the next change on the tunnel asks
+		// again.
 		n.pb, n.next = nil, nil
 		if n.running {
 			n.due = now.Add(pollPlaying)
@@ -270,13 +285,7 @@ func (m *model) nowAnswer(msg nowMsg, now time.Time) {
 		n.next = nil
 	}
 	n.pb, n.at = msg.pb, now
-	n.due = now.Add(pollPlaying)
-	if !n.running {
-		n.due = now.Add(pollPaused)
-		if now.Sub(n.quietSince) > clockAfter {
-			n.due = time.Time{} // the clock is up: the next change asks again
-		}
-	}
+	n.lookAgain(now)
 	if n.coverRetry {
 		n.coverURL, n.coverRetry = "", false // Spotify answered, so the network is back
 	}
@@ -347,6 +356,7 @@ func (m *model) seek(delta time.Duration) {
 		m.notify("press l to log in to Spotify first", noticeFor)
 	case n.pb == nil:
 		m.notify("Spotify has not named this song yet", noticeFor)
+	case m.spotifyHeld():
 	default:
 		pos := max(n.position(now)+delta, 0)
 		if d := n.pb.Track.Duration; d > 0 {

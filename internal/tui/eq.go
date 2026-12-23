@@ -27,7 +27,7 @@ var eqGroups = []int{2, 5, 7}
 
 // eqHints are the sound view's footer; the focused control's own note sits in
 // the view body.
-var eqHints = []string{"↑↓ select · ←→ adjust · enter toggle · esc player · ? help", "↑↓ select · ←→ adjust · enter toggle"}
+var eqHints = []string{"↑↓ select · ←→ adjust · enter toggle · esc player · ? help", "↑↓ select · ←→ adjust · enter toggle", "↑↓ select · ←→ adjust"}
 
 // eqOrder maps EQ-strip display position -> index into tunnel.Specs (derived
 // from eqDisplay so the wire-level Specs order can change freely).
@@ -227,6 +227,20 @@ func (m *model) eqWindow(rows []string, room int) []string {
 	return rows[m.eqScroll : m.eqScroll+room]
 }
 
+// moreHint says how many rows of a windowed list are off-screen above and
+// below, or "" when all of it shows.
+func moreHint(above, below int) string {
+	switch {
+	case above > 0 && below > 0:
+		return fmt.Sprintf("↑ %d · ↓ %d more", above, below)
+	case above > 0:
+		return fmt.Sprintf("↑ %d more", above)
+	case below > 0:
+		return fmt.Sprintf("↓ %d more", below)
+	}
+	return ""
+}
+
 // eqSliderRow renders one EQ control as a W-wide horizontal row:
 //
 //	Toggle: "Label    ● on                        "
@@ -378,6 +392,7 @@ func (m *model) renderEQ(W int) []string {
 	tail := []string{"", m.footer(eqHints, W)}
 	content := []string{m.sectionHead("Sound", W), ""}
 	rows := m.eqSliders(W)
+	shown := len(rows)
 	if room := m.bodyRows() - len(tail) - len(content); room >= len(rows)+len(eqGroups)+6 {
 		m.eqScroll = 0
 		for i, row := range rows {
@@ -387,7 +402,13 @@ func (m *model) renderEQ(W int) []string {
 			content = append(content, row)
 		}
 	} else {
-		content = append(content, m.eqWindow(rows, room)...)
+		cut := m.eqWindow(rows, room)
+		content, shown = append(content, cut...), len(cut)
+	}
+	// A short frame shows some of the controls: the footer says how many
+	// more ↑↓ reach, as the system view and the help page do.
+	if hint := moreHint(m.eqScroll, len(rows)-m.eqScroll-shown); hint != "" {
+		tail[1] = m.footerFit(eqHints, t.dim.render(hint), DispW(hint), W)
 	}
 	if conn, _ := m.st.EQView(); !conn {
 		content = append(content, "", t.warn.render(Clip(GL["warn"]+" the :2018 control tunnel is down — values are the last known until it returns", W)))
