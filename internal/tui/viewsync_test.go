@@ -21,8 +21,8 @@ func TestSyncViewsQuietsTheProbesOffTheDiagnostics(t *testing.T) {
 		wanted bool
 	}{
 		{kr('1'), viewPlayer, false},
-		{kr('2'), viewEQ, false},
-		{kr('3'), viewDiag, true},
+		{kr('3'), viewEQ, false},
+		{kr('4'), viewDiag, true},
 		{kr('?'), viewHelp, false},
 		{kr('i'), viewDiag, true},
 		{ke(kEsc), viewPlayer, false},

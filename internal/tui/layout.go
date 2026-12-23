@@ -90,20 +90,6 @@ func between(left string, leftW int, right string, rightW int, W int) string {
 	return left + spaces(max(W-leftW-rightW, 1)) + right
 }
 
-// splitWidth divides total into n column widths summing to total (earlier
-// columns get the remainder).
-func splitWidth(total, n int) []int {
-	base, extra := total/n, total%n
-	w := make([]int, n)
-	for i := range w {
-		w[i] = base
-		if i < extra {
-			w[i]++
-		}
-	}
-	return w
-}
-
 // sectionHead is a page's rule-and-title row (the equalizer, the help page),
 // matching the dashboard's divider so the views read as the same product.
 func (m *model) sectionHead(title string, W int) string {

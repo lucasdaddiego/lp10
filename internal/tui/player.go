@@ -1,0 +1,234 @@
+// The player (1): the cover on the left; on the right the song, where it is
+// in it, the volume and what comes next. A window too small for the cover
+// keeps the right side alone, one smaller still a single line.
+
+package tui
+
+import (
+	"cmp"
+	"strings"
+	"time"
+
+	"github.com/lucasdaddiego/lp10/internal/protocol"
+)
+
+const (
+	coverHCap  = 40 // rows: past this a cover is a billboard
+	coverMinH  = 8
+	columnMinW = 38 // the columns the song keeps beside a cover
+	coverGap   = 3
+	upNextMax  = 10
+)
+
+// untitledHint stands in for a title the device has not given: the tunnel
+// names a track only when it changes.
+const untitledHint = "the title shows when the song changes"
+
+// loginHint is where the cover, the position and the missing title come from.
+const loginHint = "press l: log in to Spotify for the cover"
+
+// stateText is the play state in words, with where it plays from.
+func stateText(s protocol.Snapshot) string {
+	word := "Paused"
+	if s.Playing {
+		word = "Playing"
+	}
+	if src := SourceName(s); src != "" {
+		word += " on " + src
+	}
+	return word
+}
+
+func (m *model) renderMini(s protocol.Snapshot, now time.Time) string {
+	ps := m.sty.pens()
+	room := m.cols - 1
+	switch {
+	case s.Error != "" && s.Connected && now.Sub(s.ErrorAt) < ErrorDisplayDuration:
+		return ps.red.render(Clip(GL["warn"]+" "+friendlyError(s.Error), room))
+	case !s.Connected:
+		return ps.dim.render(Clip(GL["note"]+" connecting to LP10…", room))
+	case m.idle(s, now):
+		return ps.dim.render(Clip(GL["note"]+" nothing playing", room))
+	}
+	line := playMark(s) + " " + cmp.Or(m.playing(s, now).label(), stateText(s)) + "  " + volumeText(s)
+	if lbl, _ := m.sleepLabel(now); lbl != "" {
+		line += "  " + lbl
+	}
+	return ps.txt.render(Clip(line, room))
+}
+
+// playerHints are the player's footer, widest first. The rarer keys take
+// their turn there (playerHintsRare) for four seconds in every sixteen.
+var playerHints = []string{
+	"space play/pause · ←→ seek · n p next/previous · ↑↓ volume · m mute · / search · ? help · q quit",
+	"space play/pause · ←→ seek · ↑↓ volume · / search · ? help · q quit",
+	"space play · ←→ seek · ↑↓ vol · ? help · q quit",
+}
+
+var playerHintsRare = []string{
+	"n p next/previous · m mute · s sleep timer · S cancel it · tab next view · l Spotify login",
+	"n p next/previous · m mute · s sleep timer · tab next view",
+	"n p next/previous · m mute · s sleep timer",
+}
+
+// renderPlayer is the player's body.
+func (m *model) renderPlayer(s protocol.Snapshot, now time.Time, W int) []string {
+	hints := playerHints
+	if m.scroll%160 >= 120 { // ticks are 100 ms
+		hints = playerHintsRare
+	}
+	tail := []string{"", m.footer(hints, W)}
+	// Red is for a hiccup while connected. Not reaching the device at all is
+	// told by the header and the lines under "connecting…".
+	if s.Error != "" && s.Connected && now.Sub(s.ErrorAt) < ErrorDisplayDuration {
+		tail[0] = m.sty.pens().red.render(Clip(GL["warn"]+" "+friendlyError(s.Error), W))
+	}
+	h := m.bodyRows() - len(tail)
+	if m.idle(s, now) {
+		return frameBody(m.renderIdle(s, now, W, h), tail, m.bodyRows(), false)
+	}
+	artW, artH := m.coverSize(W, h)
+	if artW == 0 {
+		return frameBody(m.playerColumn(s, now, W, h), tail, m.bodyRows(), true)
+	}
+	colW := W - artW - coverGap
+	art := m.artColumn(s, artW, artH)
+	col := frameBody(m.playerColumn(s, now, colW, artH), nil, artH, true)
+	rows := make([]string, artH)
+	for i := range rows {
+		rows[i] = padVis(art[i], artW) + spaces(coverGap) + col[i]
+	}
+	return frameBody(rows, tail, m.bodyRows(), true)
+}
+
+// coverSize is the largest box, square on the glass, that leaves the song its
+// column; zero when the window has no room for one worth looking at.
+func (m *model) coverSize(W, h int) (w, rows int) {
+	aspect := m.cellAspect()
+	rows = min(h, coverHCap)
+	w = int(float64(rows)*aspect + 0.5)
+	if most := min(W*11/20, W-columnMinW-coverGap); w > most {
+		w = most
+		rows = min(int(float64(w)/aspect+0.5), h)
+	}
+	if rows < coverMinH || w < coverMinH {
+		return 0, 0
+	}
+	return w, rows
+}
+
+// playerColumn is everything about the song, w wide and at most h tall. The
+// blank rows go first when it does not fit; what is next gets the room left.
+func (m *model) playerColumn(s protocol.Snapshot, now time.Time, w, h int) []string {
+	if !s.Connected {
+		return m.connectingLines(s, w)
+	}
+	g := m.playing(s, now)
+	blocks := [][]string{m.songLines(g, w), {m.stateRow(s, w)}, {m.volumeRow(s, w)}}
+	if g != nil && g.dur > 0 {
+		blocks[1] = append(blocks[1], m.seekRow(g, w))
+	}
+	var out []string
+	for _, sep := range [][]string{{""}, nil} {
+		out = nil
+		for i, b := range blocks {
+			if i > 0 {
+				out = append(out, sep...)
+			}
+			out = append(out, b...)
+		}
+		if len(out) <= h {
+			break
+		}
+	}
+	if spotifySource(s) && !m.sp.CanRead() && h-len(out) >= 2 {
+		out = append(out, "", m.sty.pens().dmr.render(Clip(loginHint, w)))
+	}
+	if room := h - len(out) - 3; room > 0 && len(m.now.next) > 0 && m.now.pb != nil {
+		ps := m.sty.pens()
+		out = append(out, "", "", ps.dim.render("Up next"))
+		for _, t := range m.now.next[:min(room, len(m.now.next), upNextMax)] {
+			title := Clip(t.Name, w)
+			row := ps.txt.render(title)
+			if left := w - DispW(title) - 2; left >= 6 {
+				row += "  " + ps.dmr.render(Clip(t.Artists, left))
+			}
+			out = append(out, row)
+		}
+	}
+	return out
+}
+
+// songLines are the title, the artist and the album; long ones scroll. They
+// are links where the terminal supports it. The link wraps the finished line,
+// so no width math ever sees its bytes.
+func (m *model) songLines(g *song, w int) []string {
+	ps := m.sty.pens()
+	var out []string
+	if g == nil {
+		out = append(out, ps.bri.render(Clip("Unknown song", w)), ps.dim.render(Clip(untitledHint, w)))
+	} else {
+		title := cmp.Or(g.title, "—")
+		out = append(out, osc8(cmp.Or(g.link, spotifySearch(strings.TrimSpace(title+" "+g.artist))), ps.bri.render(m.marquee(title, w))))
+		if g.artist != "" {
+			out = append(out, osc8(spotifySearch(g.artist), ps.txt.render(m.marquee(g.artist, w))))
+		}
+		if g.album != "" {
+			out = append(out, osc8(spotifySearch(g.album), ps.dim.render(m.marquee(g.album, w))))
+		}
+	}
+	return out
+}
+
+// connectingLines say what lp10 is waiting for. The LSSDP probe needs no
+// tunnel, so it can tell a box that is up from one that is not there.
+func (m *model) connectingLines(s protocol.Snapshot, w int) []string {
+	ps := m.sty.pens()
+	out := []string{ps.bri.render(Clip("connecting to LP10…", w))}
+	if s.Error != "" {
+		out = append(out, ps.dim.render(Clip(friendlyError(s.Error), w)))
+	}
+	switch {
+	case s.LSSDPAlive && time.Since(s.LSSDPAt) < lssdpFresh:
+		out = append(out, ps.dmr.render(Clip("device is up on the LAN · :2018 not answering yet", w)))
+	case !s.LSSDPProbeAt.IsZero():
+		out = append(out, ps.dmr.render(Clip("device not answering on the LAN", w)))
+	}
+	return out
+}
+
+// stateRow is the play state and the source: the song's colour while it
+// plays, amber while it is paused, the service in its own.
+func (m *model) stateRow(s protocol.Snapshot, w int) string {
+	ps := m.sty.pens()
+	word, pen := "Paused", ps.warnB
+	if s.Playing {
+		word, pen = "Playing", m.accent()
+	}
+	row := pen.render(playMark(s) + " " + word)
+	if src := SourceName(s); src != "" {
+		row += ps.dim.render(" on ") + ps.brandPen(src).render(src)
+	}
+	return clipStyled(row, w)
+}
+
+// seekRow is the position: "1:20 ━━━●──── 3:40".
+func (m *model) seekRow(g *song, w int) string {
+	ps := m.sty.pens()
+	at, end := clockText(g.pos), clockText(g.dur)
+	at = spaces(DispW(end)-DispW(at)) + at // the bar must not shift at 10:00
+	cells := max(w-DispW(at)-DispW(end)-2, 1)
+	return clipStyled(ps.txt.render(at)+" "+m.meter(float64(g.pos)/float64(g.dur), cells)+" "+ps.dim.render(end), w)
+}
+
+// volumeRow is the level, or a red "muted" with the level it returns to.
+func (m *model) volumeRow(s protocol.Snapshot, w int) string {
+	ps := m.sty.pens()
+	cells := min(max(w-10, 1), 24)
+	bar := m.meter(float64(s.Vol)/100, cells)
+	if s.Muted {
+		bar = ps.dmr.render(dashes(cells))
+		return clipStyled(ps.dim.render("vol")+" "+bar+" "+ps.red.render("muted"), w)
+	}
+	return clipStyled(ps.dim.render("vol")+" "+bar+" "+ps.txt.render(volumeText(s)), w)
+}

@@ -266,7 +266,7 @@ func TestEQViewRendersEveryControl(t *testing.T) {
 			t.Errorf("the %s row is missing", eqLabel[code])
 		}
 	}
-	for _, want := range []string{"── equalizer ─", "── Bass ─", "Bass in dB, −10 to +10", "+3", "L10", "Flat", eqHint} {
+	for _, want := range []string{"── Sound ─", "── Bass ─", "Bass in dB, −10 to +10", "+3", "L10", "Flat", eqHints[0]} {
 		if !strings.Contains(out, want) {
 			t.Errorf("equalizer view lacks %q:\n%s", want, out)
 		}
@@ -327,7 +327,7 @@ func eqSpecIndex(code string) int {
 // labelled label (its label column, not a note that merely names it).
 func eqRowDrawn(frame, label string) bool {
 	for ln := range strings.SplitSeq(frame, "\n") {
-		if strings.HasPrefix(strings.TrimSpace(strings.Trim(ln, "┃")), padDisp(label, sliderLabelW)) {
+		if strings.HasPrefix(strings.TrimSpace(ln), padDisp(label, sliderLabelW)) {
 			return true
 		}
 	}
@@ -341,7 +341,7 @@ func TestEQFocusedRowStaysDrawnOnAShortFrame(t *testing.T) {
 	m, st, _ := makeModel(t)
 	st.PreloadEQ(map[string]int{"MXV": 100})
 	m.rows, m.cols = 15, 80
-	m.key(kr('2'))
+	m.key(kr('3'))
 	m.key(ke(kUp)) // wraps from EQ to the last row
 	if code := m.eqSpec().Code; code != "MXV" {
 		t.Fatalf("setup: focus on %s", code)

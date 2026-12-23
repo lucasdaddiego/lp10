@@ -79,9 +79,6 @@ func TestVolumeKeysWaitForTheLiveVolume(t *testing.T) {
 	if !strings.Contains(m.notice, "volume not read yet") {
 		t.Errorf("notice = %q, want why the key did nothing", m.notice)
 	}
-	if !m.flash["mute"].IsZero() || !m.flash["volup"].IsZero() {
-		t.Error("a refused key flashed its button")
-	}
 	// the live read: the phone's 70 (a connected tunnel, first status reply)
 	connect(st)
 	st.ApplyStatus("NET", false, 70, true)

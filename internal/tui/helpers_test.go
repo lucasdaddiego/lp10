@@ -79,13 +79,13 @@ func makeModel(t *testing.T) (*model, *protocol.State, func() []workers.Command)
 }
 
 // modelWith wires a model to st with a buffered command channel. The model is
-// sized (FullRows × FullCols) and themed: before the first WindowSizeMsg
+// sized and themed: before the first WindowSizeMsg
 // miniMode() gates every view switch shut, and most tests exercise the
 // dashboard. Tests for the mini/unsized paths set their own rows/cols.
 func modelWith(st *protocol.State) (*model, *protocol.State, func() []workers.Command) {
 	cmds := make(chan workers.Command, 64)
 	m := newModel(st, defaultCfg(), cmds)
-	m.rows, m.cols = FullRows, FullCols
+	m.rows, m.cols = 25, 70
 	m.ensureTheme()
 	collect := func() []workers.Command {
 		var out []workers.Command
@@ -155,7 +155,7 @@ func hasRow(flat string, subs ...string) bool {
 func frameRowWith(frame, sub string) string {
 	for ln := range strings.SplitSeq(frame, "\n") {
 		if strings.Contains(ln, sub) {
-			return strings.TrimSpace(strings.Trim(ln, "┃"))
+			return strings.TrimSpace(ln)
 		}
 	}
 	return ""
@@ -168,7 +168,7 @@ func footerOf(frame string) string {
 	if len(ls) < 2 {
 		return ""
 	}
-	return strings.TrimSpace(strings.Trim(ls[len(ls)-2], "┃"))
+	return strings.TrimSpace(ls[len(ls)-1])
 }
 
 // ---- the width contract ----------------------------------------------------------
@@ -201,30 +201,8 @@ func render(t *testing.T, m *model) string {
 			t.Errorf("%dx%d %s line %d: width %d, want %d: %q", m.cols, m.rows, viewNames[m.view], i, w, m.cols, clean(ln))
 		}
 	}
-	assertWithin(t, fmt.Sprintf("%dx%d %s body", m.cols, m.rows, viewNames[m.view]), m.unframed(), m.cols-6)
+	assertWithin(t, fmt.Sprintf("%dx%d %s body", m.cols, m.rows, viewNames[m.view]), m.windowRows(time.Now(), m.cols-2*margin), m.cols-2*margin)
 	return out
-}
-
-// unframed renders the rows viewContent hands frameLines — the header, the
-// notice line and the view's body — without the frame. It mirrors
-// viewContent's dispatch for a dashboard-sized model.
-func (m *model) unframed() []string {
-	W := m.cols - 6
-	s := m.st.Snap()
-	now := time.Now()
-	full := m.rows >= FullRows && m.cols >= FullCols
-	lines := []string{m.headerRow(s, now, W, full && m.view == viewPlayer && !idle(s)), m.noticeRow(now, W)}
-	switch m.view {
-	case viewEQ:
-		return append(lines, m.renderEQ(W)...)
-	case viewDiag:
-		return append(lines, m.renderDiagnostic(m.st.DiagnosticView(), now, W)...)
-	case viewSearch:
-		return append(lines, m.renderSearch(W)...)
-	case viewHelp:
-		return append(lines, m.renderHelp(W)...)
-	}
-	return append(lines, m.renderDashboard(s, now, W, full)...)
 }
 
 // assertWithin fails for every line wider than w columns.

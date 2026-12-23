@@ -285,7 +285,7 @@ discover = "yes"
 func TestRetiredKeysComplainAndChangeNothing(t *testing.T) {
 	writeConfig(t, "user = \"root\"\nname = \"Den\"\n")
 	cfg := Load()
-	want := "config.toml: user ignored (retired: lp10 has no ssh and no album art since firmware AR241CP_8747)"
+	want := "config.toml: user ignored (retired: ssh went with firmware AR241CP_8747, and the cover needs no setting)"
 	if cfg.Warn != want {
 		t.Errorf("warn = %q, want %q", cfg.Warn, want)
 	}

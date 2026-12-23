@@ -6,6 +6,7 @@ package tui
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -19,6 +20,14 @@ import (
 // only while EQ is on), then the always-live tone, deep bass, balance, and the
 // rarely-touched output cap last.
 var eqDisplay = []string{"EQE", "EQS", "TRE", "MID", "BAS", "VBS", "VBI", "BAL", "MXV"}
+
+// eqGroups are the rows a blank one goes before, when the window has room:
+// tone, sub bass, output.
+var eqGroups = []int{2, 5, 7}
+
+// eqHints are the sound view's footer; the focused control's own note sits in
+// the view body.
+var eqHints = []string{"↑↓ select · ←→ adjust · enter toggle · esc player · ? help", "↑↓ select · ←→ adjust · enter toggle"}
 
 // eqOrder maps EQ-strip display position -> index into tunnel.Specs (derived
 // from eqDisplay so the wire-level Specs order can change freely).
@@ -48,7 +57,7 @@ var eqLabel = map[string]string{
 // — what it does on this box, and the gotcha that goes with it.
 var eqAbout = map[string][]string{
 	"EQE": {"EQ on applies the selected preset to the sound; off, the preset is silent.",
-		"The tone sliders below are live either way — they sit on the device's own DSP, not on the preset."},
+		"The tone sliders are live either way — they sit on the device's own DSP, not on the preset."},
 	"EQS": {"The preset the EQ switch applies, from the device's own list.",
 		"←→ picks one, enter steps to the next. It is heard only while EQ is on."},
 	"TRE": {"Treble in dB, −10 to +10. Live whatever the EQ switch says."},
@@ -361,16 +370,27 @@ func (m *model) eqSliderRow(specIdx int, vals map[string]int, focused bool, W in
 // the ssh player stream, so a dead tunnel makes this view alone read-only.
 func (m *model) renderEQ(W int) []string {
 	t := m.sty.pens()
-	tail := []string{"", m.footerRow(W)}
-	content := []string{m.sectionHead("equalizer", W), ""}
-	content = append(content, m.eqWindow(m.eqSliders(W), m.bodyRows()-len(tail)-len(content))...)
+	tail := []string{"", m.footer(eqHints, W)}
+	content := []string{m.sectionHead("Sound", W), ""}
+	rows := m.eqSliders(W)
+	if room := m.bodyRows() - len(tail) - len(content); room >= len(rows)+len(eqGroups)+6 {
+		m.eqScroll = 0
+		for i, row := range rows {
+			if slices.Contains(eqGroups, i) {
+				content = append(content, "")
+			}
+			content = append(content, row)
+		}
+	} else {
+		content = append(content, m.eqWindow(rows, room)...)
+	}
 	if conn, _ := m.st.EQView(); !conn {
 		content = append(content, "", t.warn.render(Clip(GL["warn"]+" the :2018 control tunnel is down — values are the last known until it returns", W)))
 	}
 	sp := m.eqSpec()
 	content = append(content, "", m.sectionHead(eqLabel[sp.Code], W), "")
 	for _, ln := range eqAbout[sp.Code] {
-		content = append(content, t.dmr.render(Clip(ln, W)))
+		content = append(content, wrapped(t.dmr, ln, W)...)
 	}
 	return frameBody(content, tail, m.bodyRows(), false)
 }

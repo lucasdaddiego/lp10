@@ -16,18 +16,18 @@ func TestViewKeys(t *testing.T) {
 		key  keyEvent
 		want view
 	}{
-		{kr('2'), viewEQ},
-		{kr('3'), viewDiag},
+		{kr('3'), viewEQ},
+		{kr('4'), viewDiag},
 		{kr('1'), viewPlayer},
-		{kr('3'), viewDiag},
-		{kr('3'), viewDiag}, // a number is not a toggle
+		{kr('4'), viewDiag},
+		{kr('4'), viewDiag}, // a number is not a toggle
 		{kr('e'), viewEQ},
 		{kr('e'), viewPlayer},
 		{kr('E'), viewEQ},
 		{kr('i'), viewDiag}, // i from another view switches to it
 		{kr('I'), viewPlayer},
 		{kr('?'), viewHelp},
-		{kr('2'), viewEQ},
+		{kr('3'), viewEQ},
 		{kr('?'), viewHelp},
 		{kr('?'), viewPlayer},
 	} {
@@ -45,7 +45,7 @@ func TestViewKeys(t *testing.T) {
 // it steps into the cycle rather than staying put.
 func TestTabCyclesTheNumberedViews(t *testing.T) {
 	m, _, _ := makeModel(t)
-	for i, want := range []view{viewEQ, viewDiag, viewSearch, viewPlayer, viewEQ, viewDiag, viewSearch, viewPlayer} {
+	for i, want := range []view{viewSearch, viewEQ, viewDiag, viewPlayer, viewSearch, viewEQ, viewDiag, viewPlayer} {
 		m.key(ke(kTab))
 		if m.view != want {
 			t.Fatalf("tab %d: view %s, want %s", i+1, viewNames[m.view], viewNames[want])
@@ -58,7 +58,7 @@ func TestTabCyclesTheNumberedViews(t *testing.T) {
 	}
 }
 
-// The letters of the removed views and toggles — c (services), l (logs),
+// The letters of the removed views and toggles — c (services),
 // d (night), b (bedtime), t (remaining/total), 5 (an old view number)
 // — are inert now: no command, no view change, no notice, no timer.
 func TestRemovedLettersAreInert(t *testing.T) {
@@ -66,7 +66,7 @@ func TestRemovedLettersAreInert(t *testing.T) {
 		m, st, collect := makeModel(t)
 		m.setView(v)
 		before := st.Snap()
-		for _, r := range "cldbtCLDBT5" {
+		for _, r := range "cdbtCDBT5" {
 			if m.key(kr(r)) {
 				t.Fatalf("%c quit from %s", r, viewNames[v])
 			}
@@ -87,7 +87,7 @@ func TestRemovedLettersAreInert(t *testing.T) {
 }
 
 // Off the player the arrows belong to the view: they scroll the diagnostics
-// and the help page and never touch the volume or the transport focus.
+// and the help page and never touch the volume or the place in the song.
 func TestArrowsBelongToTheView(t *testing.T) {
 	m, st, collect := makeModel(t)
 	m.rows, m.cols = 24, 80
@@ -99,8 +99,8 @@ func TestArrowsBelongToTheView(t *testing.T) {
 		if got := collect(); len(got) != 0 {
 			t.Errorf("%s: arrows sent %v", viewNames[v], wire(got))
 		}
-		if m.diagScroll == 0 || m.focus != 1 || st.Snap().Vol != 44 {
-			t.Errorf("%s: scroll %d focus %d vol %d", viewNames[v], m.diagScroll, m.focus, st.Snap().Vol)
+		if m.diagScroll == 0 || st.Snap().Vol != 44 {
+			t.Errorf("%s: scroll %d vol %d", viewNames[v], m.diagScroll, st.Snap().Vol)
 		}
 		m.key(ke(kUp))
 		m.key(ke(kLeft))

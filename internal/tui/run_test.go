@@ -121,7 +121,7 @@ func runInPty(t *testing.T, end func(ptmx *os.File)) (code int, screen string, e
 		ran <- result{c, e}
 	}()
 	var res result
-	framed := scr.waitFor("┗")
+	framed := scr.waitFor("q quit")
 	if framed {
 		end(ptmx)
 	}

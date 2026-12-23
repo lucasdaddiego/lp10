@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -25,8 +26,20 @@ const (
 // plays, and records what was played where.
 type fakeSpotify struct {
 	*httptest.Server
-	mu    sync.Mutex
-	plays []string
+	mu     sync.Mutex
+	plays  []string
+	queued []string
+	seeks  []string
+	player string // the answer to /v1/me/player ("": nothing loaded)
+	next   string // the answer to /v1/me/player/queue
+	looks  int    // how often the player was asked for
+}
+
+// took returns what list holds, safely.
+func (f *fakeSpotify) took(list *[]string) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(*list)
 }
 
 func newFakeSpotify(t *testing.T) *fakeSpotify {
@@ -49,6 +62,29 @@ func newFakeSpotify(t *testing.T) *fakeSpotify {
 			f.plays = append(f.plays, r.URL.Query().Get("device_id")+" "+string(body))
 			f.mu.Unlock()
 			w.WriteHeader(http.StatusNoContent)
+		case "/v1/me/player/queue":
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if r.Method == http.MethodPost {
+				f.queued = append(f.queued, r.URL.Query().Get("device_id")+" "+r.URL.Query().Get("uri"))
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			io.WriteString(w, `{"queue":[`+f.next+`]}`)
+		case "/v1/me/player/seek":
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			f.seeks = append(f.seeks, r.URL.Query().Get("device_id")+" "+r.URL.Query().Get("position_ms"))
+			w.WriteHeader(http.StatusNoContent)
+		case "/v1/me/player":
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			f.looks++
+			if f.player == "" {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			io.WriteString(w, f.player)
 		}
 	}))
 	t.Cleanup(f.Close)

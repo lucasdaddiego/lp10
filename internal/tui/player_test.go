@@ -1,9 +1,7 @@
 package tui
 
-// The player's faces under the tunnel: the tunnel names a track only when it
-// changes, so the player has three connected states — a track shown, playing
-// without a title yet, and idle — besides connecting. Each is drawn by the
-// full dashboard, the compact one and the mini line.
+// The player's faces under the tunnel alone: a track, playing without a title
+// yet, paused, idle, connecting.
 
 import (
 	"strings"
@@ -12,97 +10,6 @@ import (
 
 	"github.com/lucasdaddiego/lp10/internal/protocol"
 )
-
-// A track the tunnel announced: title, artist and album on their own lines,
-// the source under them, the play state and the transport; the motif in the
-// art box; "Vol" over the rail.
-func TestPlayerShowsTheTrack(t *testing.T) {
-	m, _, _ := makeModel(t)
-	m.rows, m.cols = 40, 120
-	out := clean(render(t, m))
-	for _, want := range []string{"De Música Ligera", "Soda Stereo", "Canción Animal", "● Spotify", GL["play"] + " Playing", "pause", "Vol", "44%"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("full player lacks %q:\n%s", want, out)
-		}
-	}
-	if !m.motifLive || m.searchLive {
-		t.Error("a track should draw the plasma motif")
-	}
-	for _, absent := range []string{untitledHint, "nothing playing", "connecting"} {
-		if strings.Contains(out, absent) {
-			t.Errorf("full player carries %q", absent)
-		}
-	}
-	// compact: title then artist · album; the source in the header
-	m.rows, m.cols = 20, 80
-	out = clean(render(t, m))
-	for _, want := range []string{"De Música Ligera", "Soda Stereo · Canción Animal", GL["play"] + " Playing", "vol", "44%"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("compact player lacks %q:\n%s", want, out)
-		}
-	}
-	if header := strings.Split(out, "\n")[1]; !strings.Contains(header, "Spotify") {
-		t.Errorf("the compact header should name the source: %q", header)
-	}
-}
-
-// Playing without a title — a run that started mid-track — says where it
-// plays and that the title comes with the next track, instead of an empty
-// sleeve; the motif still moves.
-func TestPlayerPlayingWithoutATitle(t *testing.T) {
-	m, st, _ := modelWith(untitledState())
-	m.rows, m.cols = 40, 120
-	out := clean(render(t, m))
-	for _, want := range []string{"playing on Spotify", untitledHint, GL["play"] + " Playing", "pause"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("full player lacks %q:\n%s", want, out)
-		}
-	}
-	if !m.motifLive {
-		t.Error("playback without a title should still draw the motif")
-	}
-	if strings.Contains(out, "● Spotify") {
-		t.Error("no source line under a missing title: the first line names the source already")
-	}
-	m.rows, m.cols = 20, 80
-	if out := clean(render(t, m)); !strings.Contains(out, "playing on Spotify") || !strings.Contains(out, untitledHint) {
-		t.Errorf("compact player:\n%s", out)
-	}
-	// before any VND: the input names it; with neither, the box does
-	st2 := protocol.NewState()
-	connect(st2)
-	st2.ApplyStatus("BT", false, 30, true)
-	m2, _, _ := modelWith(st2)
-	if got := stripANSI(m2.metaLines(st2.Snap(), 60)[0]); got != "playing on Bluetooth" {
-		t.Errorf("BT untitled = %q", got)
-	}
-	if got := stripANSI(m2.metaLines(protocol.Snapshot{Connected: true, Playing: true}, 60)[0]); got != "playing on the LP10" {
-		t.Errorf("unnamed untitled = %q", got)
-	}
-	// the next track change names it
-	st.ApplyTrackField(protocol.FieldTitle, "Big Bang")
-	st.ApplyTrackField(protocol.FieldArtist, "Usted Señalemelo")
-	m.rows, m.cols = 40, 120
-	if out := clean(render(t, m)); !strings.Contains(out, "Big Bang") || strings.Contains(out, untitledHint) {
-		t.Errorf("after TIT/ART:\n%s", out)
-	}
-}
-
-// Connected and idle the screen animates nothing; a paused track is not idle:
-// the player stays, the motif frozen.
-func TestPlayerConnectedIdle(t *testing.T) {
-	m, st, _ := modelWith(idleState())
-	m.rows, m.cols = 40, 120
-	render(t, m)
-	if m.motifLive || m.searchLive {
-		t.Error("the idle screen animates nothing")
-	}
-	st.ApplyTrackField(protocol.FieldTitle, "Paused Song")
-	out := clean(render(t, m))
-	if !strings.Contains(out, "Paused Song") || !strings.Contains(out, GL["pause"]+" Paused") || !strings.Contains(out, "play") {
-		t.Errorf("paused player:\n%s", out)
-	}
-}
 
 // Connecting: the search figure in the art slot, the connecting copy.
 func TestPlayerConnecting(t *testing.T) {
@@ -136,9 +43,9 @@ func TestMiniLineStates(t *testing.T) {
 		{"connecting with an error", protocol.Snapshot{Error: "no such host", ErrorAt: now}, GL["note"] + " connecting to LP10…"},
 		{"idle", protocol.Snapshot{Connected: true, Vol: 30}, GL["note"] + " nothing playing"},
 		{"playing a track", protocol.Snapshot{Connected: true, Playing: true, Track: track, Vol: 30}, GL["play"] + " Song — Band  30%"},
-		{"paused a track", protocol.Snapshot{Connected: true, Track: track, Vol: 30}, GL["pause"] + " Song — Band  30%"},
-		{"playing untitled", protocol.Snapshot{Connected: true, Playing: true, Service: "spotify", Vol: 30}, GL["play"] + " Spotify  30%"},
-		{"playing unnamed", protocol.Snapshot{Connected: true, Playing: true, Vol: 30}, GL["play"] + " playing  30%"},
+		{"paused a track", protocol.Snapshot{Connected: true, Paused: true, Track: track, Vol: 30}, GL["pause"] + " Song — Band  30%"},
+		{"playing untitled", protocol.Snapshot{Connected: true, Playing: true, Service: "spotify", Vol: 30}, GL["play"] + " Playing on Spotify  30%"},
+		{"playing unnamed", protocol.Snapshot{Connected: true, Playing: true, Vol: 30}, GL["play"] + " Playing  30%"},
 		{"muted", protocol.Snapshot{Connected: true, Playing: true, Track: track, Vol: 30, Muted: true}, GL["play"] + " Song — Band  muted"},
 		{"a fresh error", protocol.Snapshot{Connected: true, Playing: true, Track: track, Error: "connection refused", ErrorAt: now},
 			GL["warn"] + " the device refused the connection on :2018"},
@@ -148,19 +55,19 @@ func TestMiniLineStates(t *testing.T) {
 	m, _, _ := makeModel(t)
 	m.cols = 80
 	for _, c := range cases {
-		if got := stripANSI(m.renderMini(c.s)); got != c.want {
+		if got := stripANSI(m.renderMini(c.s, now)); got != c.want {
 			t.Errorf("%s: mini = %q, want %q", c.name, got, c.want)
 		}
 		for _, cols := range []int{1, 10, 30} {
 			m.cols = cols
-			if got := visWidth(m.renderMini(c.s)); got >= max(cols, 2) {
+			if got := visWidth(m.renderMini(c.s, now)); got >= max(cols, 2) {
 				t.Errorf("%s at %d cols: mini is %d wide", c.name, cols, got)
 			}
 		}
 		m.cols = 80
 	}
 	m.sleepAt = now.Add(20 * time.Minute)
-	if got := stripANSI(m.renderMini(cases[3].s)); got != GL["play"]+" Song — Band  30%  "+GL["sleep"]+" 20m" {
+	if got := stripANSI(m.renderMini(cases[3].s, now)); got != GL["play"]+" Song — Band  30%  "+GL["sleep"]+" 20m" {
 		t.Errorf("mini with the timer = %q", got)
 	}
 }
@@ -236,5 +143,75 @@ func TestMotifCache(t *testing.T) {
 	}
 	if d := m.motif(21, 8); len(d) != 8 || visWidth(d[0]) != 21 {
 		t.Errorf("a resized motif = %d rows of %d", len(d), visWidth(d[0]))
+	}
+}
+
+// A track the tunnel announced, with the cover's place beside it and without.
+func TestPlayerShowsTheTrack(t *testing.T) {
+	m, _, _ := makeModel(t)
+	for _, sz := range [][2]int{{40, 120}, {20, 64}} {
+		m.rows, m.cols = sz[0], sz[1]
+		out := clean(render(t, m))
+		for _, want := range []string{"De Música Ligera", "Soda Stereo", "Canción Animal", GL["play"] + " Playing on Spotify", "vol ", "44%", loginHint[:20]} {
+			if !strings.Contains(out, want) {
+				t.Errorf("%v lacks %q:\n%s", sz, want, out)
+			}
+		}
+		for _, absent := range []string{untitledHint, "nothing playing", "connecting", "Up next"} {
+			if strings.Contains(out, absent) {
+				t.Errorf("%v carries %q", sz, absent)
+			}
+		}
+		if !m.motifLive {
+			t.Errorf("%v: no pattern in the cover's place", sz)
+		}
+	}
+	m.do("mute")
+	if out := clean(render(t, m)); !strings.Contains(out, "muted") || strings.Contains(out, "44%") {
+		t.Errorf("muted player:\n%s", out)
+	}
+}
+
+// A run that started mid-song says so until the next title, and pausing it
+// shows a pause, not the clock of an idle box.
+func TestPlayerWithoutATitle(t *testing.T) {
+	m, st, _ := modelWith(untitledState())
+	m.rows, m.cols = 40, 120
+	if out := clean(render(t, m)); !strings.Contains(out, "Playing on Spotify") || !strings.Contains(out, untitledHint) || !m.motifLive {
+		t.Errorf("untitled player:\n%s", out)
+	}
+	m.do("toggle")
+	for _, sz := range [][2]int{{40, 120}, {20, 64}} {
+		m.rows, m.cols = sz[0], sz[1]
+		out := clean(render(t, m))
+		if !strings.Contains(out, GL["pause"]+" Paused on Spotify") || strings.Contains(out, "press space") || strings.Contains(out, "nothing playing") {
+			t.Errorf("%v: paused without a title:\n%s", sz, out)
+		}
+	}
+	st.ApplyTrackField(protocol.FieldTitle, "Big Bang")
+	if out := clean(render(t, m)); !strings.Contains(out, "Big Bang") || strings.Contains(out, untitledHint) {
+		t.Errorf("after TIT:\n%s", out)
+	}
+}
+
+// The clock takes over from a pause after half an hour, still naming what is
+// paused, and gives way as soon as it plays again.
+func TestLongPauseShowsTheClock(t *testing.T) {
+	m, st, _ := makeModel(t)
+	m.rows, m.cols = 40, 120
+	st.ApplyPlaying(false)
+	start := time.Now()
+	m.nowTick(st.Snap(), start)
+	if m.idle(st.Snap(), start.Add(clockAfter-time.Second)) {
+		t.Error("the song should stay for half an hour")
+	}
+	out := clean(strings.Join(m.windowRows(start.Add(clockAfter), 116), "\n"))
+	if !strings.Contains(out, "█████") || !strings.Contains(out, "paused · De Música Ligera") || !strings.Contains(out, "press space") {
+		t.Errorf("after half an hour:\n%s", out)
+	}
+	st.ApplyPlaying(true)
+	m.nowTick(st.Snap(), start.Add(clockAfter))
+	if m.idle(st.Snap(), start.Add(clockAfter)) || !m.now.quietSince.IsZero() {
+		t.Error("playing again should bring the song back")
 	}
 }

@@ -15,8 +15,8 @@ func TestConnectingCopyExplainsViaLSSDP(t *testing.T) {
 	st := protocol.NewState()
 	m, _, _ := modelWith(st)
 	join := func() string {
-		lines := m.metaLines(st.Snap(), 60)
-		assertWithin(t, "metaLines", lines, 60)
+		lines := m.playerColumn(st.Snap(), time.Now(), 60, 12)
+		assertWithin(t, "playerColumn", lines, 60)
 		return stripANSI(strings.Join(lines, "\n"))
 	}
 	if out := join(); !strings.Contains(out, "connecting") || strings.Contains(out, "LAN") {
@@ -32,7 +32,7 @@ func TestConnectingCopyExplainsViaLSSDP(t *testing.T) {
 	}
 	// an answer older than lssdpFresh no longer vouches for the box
 	stale := protocol.Snapshot{LSSDPAlive: true, LSSDPAt: time.Now().Add(-lssdpFresh - time.Second), LSSDPProbeAt: time.Now()}
-	if out := stripANSI(strings.Join(m.metaLines(stale, 60), "\n")); !strings.Contains(out, "device not answering on the LAN") {
+	if out := stripANSI(strings.Join(m.connectingLines(stale, 60), "\n")); !strings.Contains(out, "device not answering on the LAN") {
 		t.Errorf("after a stale answer: %q", out)
 	}
 	// connected: none of it
@@ -181,7 +181,7 @@ func TestDiagUpdateCheckShowsVerdict(t *testing.T) {
 	if m.view != viewPlayer {
 		t.Error("u on the player should do nothing")
 	}
-	m.key(kr('3'))
+	m.key(kr('4'))
 	st.SetLSSDP(&protocol.LSSDPInfo{FW: "AR241CP_8747.29.2"})
 	if build, ok := st.TakeOTARequest(); !ok || build != "AR241CP_8747" {
 		t.Fatalf("TakeOTARequest = %q %v", build, ok)

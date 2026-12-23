@@ -1,4 +1,4 @@
-// The search view (4 or /): find a song on Spotify and play it on the LP10
+// The search view (2 or /): find a song on Spotify and play it on the LP10
 // this lp10 is connected to. It is one of three pages, by what is still
 // missing: the client ID, the login, or neither, which is the search itself.
 // Requests run as Bubble Tea commands and come back as messages, so typing
@@ -9,7 +9,6 @@ package tui
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os/exec"
 	"runtime"
 	"strings"
@@ -55,6 +54,10 @@ type (
 		track spotify.Track
 		err   error
 	}
+	queueDoneMsg struct {
+		track spotify.Track
+		err   error
+	}
 	loginDoneMsg struct {
 		login *spotify.Login
 		err   error
@@ -82,10 +85,27 @@ func (m *model) searchField() *string {
 	switch {
 	case m.sp.ClientID() == "":
 		return &m.search.id
-	case m.sp.LoggedIn():
+	case !m.loggingIn():
 		return &m.search.query
 	}
 	return nil
+}
+
+// loggingIn reports whether the login page is up: there is no login, or a new
+// one is on its way.
+func (m *model) loggingIn() bool { return !m.sp.LoggedIn() || m.search.login != nil }
+
+// spotifyLogin is l: it opens the search view and starts a login there, or a
+// new one when the login in hand cannot read what is playing.
+func (m *model) spotifyLogin() {
+	m.setView(viewSearch)
+	switch {
+	case m.view != viewSearch || m.sp.ClientID() == "":
+	case m.sp.CanRead():
+		m.notify("already logged in to Spotify", noticeFor)
+	default:
+		m.startLogin()
+	}
 }
 
 // searchKey takes a key on the search view. While there is a text field every
@@ -119,9 +139,15 @@ func (m *model) searchKey(ev keyEvent) bool {
 		}
 	case kCtrl:
 		switch {
+		case ev.r == 'n' && len(s.results) > 0:
+			m.queueSelected()
 		case ev.r == 'u' && field != nil:
 			*field = ""
-		case ev.r == 'l' && m.sp.LoggedIn():
+		case ev.r == 'l' && !m.loggingIn():
+			if !m.sp.CanRead() {
+				m.startLogin() // the old login serves until the new one is in
+				return true
+			}
 			m.failNotice(m.sp.Logout(), "logged out of Spotify")
 			m.search = searchState{seq: s.seq}
 		}
@@ -179,7 +205,7 @@ func (m *model) searchEnter() {
 	switch {
 	case m.sp.ClientID() == "":
 		m.failNotice(m.sp.SetClientID(strings.ToLower(strings.TrimSpace(s.id))), "client ID saved")
-	case !m.sp.LoggedIn():
+	case m.loggingIn():
 		m.startLogin()
 	default:
 		query := strings.TrimSpace(s.query)
@@ -216,9 +242,7 @@ func (m *model) startSearch(query string) {
 	s.seq++
 	s.busy = true
 	seq, sp := s.seq, m.sp
-	m.pending = append(m.pending, func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), searchTimeout)
-		defer cancel()
+	m.request(func(ctx context.Context) tea.Msg {
 		tracks, err := sp.Search(ctx, query)
 		return searchDoneMsg{seq: seq, query: query, tracks: tracks, err: err}
 	})
@@ -228,26 +252,41 @@ func (m *model) startSearch(query string) {
 // tunnel, by the device ID its own Spotify engine gave: never to a speaker
 // picked by name, and never to whichever one is active.
 func (m *model) playSelected() {
-	s := &m.search
+	if device := m.sendTo(); device != "" {
+		track, sp := m.search.results[m.search.sel], m.sp
+		m.notify("starting "+track.Name+"…", searchTimeout)
+		m.request(func(ctx context.Context) tea.Msg {
+			return playDoneMsg{track: track, err: sp.Play(ctx, device, track.URI)}
+		})
+	}
+}
+
+// queueSelected lines the selected song up after the one that is playing.
+func (m *model) queueSelected() {
+	if device := m.sendTo(); device != "" {
+		track, sp := m.search.results[m.search.sel], m.sp
+		m.request(func(ctx context.Context) tea.Msg {
+			return queueDoneMsg{track: track, err: sp.Queue(ctx, device, track.URI)}
+		})
+	}
+}
+
+// sendTo claims the one request slot and names the device to send to, or
+// says why nothing can be sent and returns "".
+func (m *model) sendTo() string {
 	device := m.st.SpotifyDevice()
 	switch {
-	case s.sending:
-		return
+	case m.search.sending:
+		return ""
 	case !m.st.Snap().Connected:
 		m.notifyWarn("not connected to the LP10 yet", noticeForFail)
-		return
+		return ""
 	case device == "":
 		m.notifyWarn("still asking the LP10 for its Spotify ID · try again in a moment", noticeForFail)
-		return
+		return ""
 	}
-	s.sending = true
-	track, sp := s.results[s.sel], m.sp
-	m.notify("starting "+track.Name+"…", searchTimeout)
-	m.pending = append(m.pending, func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), searchTimeout)
-		defer cancel()
-		return playDoneMsg{track: track, err: sp.Play(ctx, device, track.URI)}
-	})
+	m.search.sending = true
+	return device
 }
 
 // searchMsg takes the answer to a request.
@@ -267,6 +306,12 @@ func (m *model) searchMsg(msg tea.Msg) {
 	case playDoneMsg:
 		s.sending = false
 		m.failNotice(requestError(msg.err), "sent to "+m.cfg.Name+" · "+msg.track.Name)
+		m.pollSoon(time.Now())
+	case queueDoneMsg:
+		s.sending = false
+		m.failNotice(requestError(msg.err), "queued · "+msg.track.Name)
+		m.now.next = nil // so the next look reads the list again
+		m.pollSoon(time.Now())
 	case loginDoneMsg:
 		if msg.login != s.login {
 			return // cancelled
@@ -292,12 +337,12 @@ func (m *model) renderSearch(W int) []string {
 	switch {
 	case m.sp.ClientID() == "":
 		content, foot = m.setupPage(W), "enter save · ctrl+u clear · esc player"
-	case !m.sp.LoggedIn():
+	case m.loggingIn():
 		content, foot = m.loginPage(W)
 	default:
 		return m.resultsPage(W)
 	}
-	content = append([]string{m.sectionHead("search · Spotify", W), ""}, content...)
+	content = append([]string{m.sectionHead("Search Spotify", W), ""}, content...)
 	return frameBody(content, []string{"", m.searchFoot(foot, W)}, m.bodyRows(), false)
 }
 
@@ -346,7 +391,7 @@ func (m *model) loginPage(W int) (rows []string, foot string) {
 	login := m.search.login
 	if login == nil {
 		rows = append(rows, ps.accB.render(Clip("enter  log in to Spotify", W)), "")
-		rows = append(rows, wrapped(ps.dim, "You log in on Spotify's own page: lp10 never sees your password. It keeps a login token in its state folder, good for 180 days, that can search and start playback.", W)...)
+		rows = append(rows, wrapped(ps.dim, "You log in on Spotify's own page: lp10 never sees your password. It keeps a login token in its state folder, good for 180 days, that can search, see what is playing and control it.", W)...)
 		return rows, "enter log in · c change client ID · esc player"
 	}
 	rows = append(rows, osc8(login.URL, ps.accB.render(Clip("▸ open the Spotify login page", W))), "")
@@ -366,10 +411,13 @@ func (m *model) resultsPage(W int) []string {
 	current := query != "" && query == s.found
 
 	foot := "enter search · ctrl+l log out · esc player"
-	if current && len(s.results) > 0 {
-		foot = "↑↓ select · enter play on this LP10 · esc player"
+	if !m.sp.CanRead() {
+		foot = "enter search · ctrl+l new login: cover, position, up next · esc player"
 	}
-	top, tail := []string{m.sectionHead("search · Spotify", W), "", input, ""}, []string{"", m.searchFoot(foot, W)}
+	if current && len(s.results) > 0 {
+		foot = "↑↓ select · enter play · ctrl+n play next · esc player"
+	}
+	top, tail := []string{m.sectionHead("Search Spotify", W), "", input, ""}, []string{"", m.searchFoot(foot, W)}
 	if m.bodyRows() < 9 { // a short frame keeps the field and the songs
 		top, tail = []string{input}, tail[1:]
 	}
@@ -395,8 +443,7 @@ func (m *model) resultsPage(W int) []string {
 // its length. Rows that no longer answer the typed text are dimmed.
 func (m *model) trackRow(t spotify.Track, selected, current bool, W int) string {
 	ps := m.sty.pens()
-	secs := int(t.Duration.Seconds())
-	length := fmt.Sprintf("%d:%02d", secs/60, secs%60)
+	length := clockText(t.Duration)
 	room := max(W-2-DispW(length)-2, 2)
 	nameW := room * 9 / 20
 	by := t.Artists

@@ -42,7 +42,7 @@ func TestLayoutInvariants(t *testing.T) {
 		}},
 		{"muted", func() *protocol.State {
 			st := playingState()
-			st.ToggleMute() // the solid red rail + the MUTED header flag must still fit
+			st.ToggleMute()
 			return st
 		}},
 		{"long", func() *protocol.State {
@@ -90,22 +90,6 @@ func TestLayoutInvariants(t *testing.T) {
 	}
 }
 
-// A tall cell aspect makes the square-in-pixels cover short (its height floors
-// at 6), shorter than the now-playing block beside it; the block used to take
-// the cover's height and trim the transport row off its bottom. It now takes
-// the taller of the two.
-func TestShortCoverKeepsTransportRow(t *testing.T) {
-	m, _, _ := makeModel(t)
-	m.cellW, m.cellH = 4, 16 // cells four times taller than wide
-	m.rows, m.cols = FullRows, FullCols
-	out := clean(render(t, m))
-	for _, want := range []string{GL["rew"], GL["ff"], "Playing", "● Spotify", "De Música Ligera"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("full player lacks %q with a short cover:\n%s", want, out)
-		}
-	}
-}
-
 // Emoji in a title (a presentation selector, a ZWJ family) measure two cells
 // each on the terminal; the frame, the compact layout and the mini line all
 // stay inside the window while the marquee windows through them.
@@ -120,28 +104,6 @@ func TestEmojiTitleKeepsEveryLayoutInsideTheWindow(t *testing.T) {
 			m.scroll++
 			render(t, m)
 		}
-	}
-}
-
-// At 9–10 rows the compact frame cannot hold everything: the blank separators
-// yield before the player's own status and transport rows. From 11 rows up
-// there is room for all of it, and all of it shows.
-func TestCompactShortFrameKeepsTransport(t *testing.T) {
-	for _, rows := range []int{9, 10, 11} {
-		m, _, _ := makeModel(t)
-		m.rows, m.cols = rows, 64
-		out := clean(render(t, m))
-		if !strings.Contains(out, GL["rew"]) || !strings.Contains(out, GL["ff"]) {
-			t.Errorf("%d rows: transport row missing:\n%s", rows, out)
-		}
-		if !strings.Contains(out, "Playing") {
-			t.Errorf("%d rows: status row missing:\n%s", rows, out)
-		}
-	}
-	m, _, _ := makeModel(t)
-	m.rows, m.cols = 20, 64
-	if out := clean(render(t, m)); !strings.Contains(out, GL["rew"]) || !strings.Contains(out, "Playing") || !strings.Contains(out, "vol") {
-		t.Errorf("20 rows: the status, transport and volume must all show:\n%s", out)
 	}
 }
 
@@ -165,5 +127,23 @@ func TestSectionHeadNarrow(t *testing.T) {
 	}
 	if got := clean(m.sectionRows(diagSection{title: "connection"}, 5)[0]); got != "─ connection " {
 		t.Errorf("narrow section rule = %q", got)
+	}
+}
+
+// The song, the state and the volume show at every size that is not the mini
+// line, whatever the shape of the terminal's cells.
+func TestEssentialsShowAtEverySize(t *testing.T) {
+	for _, cell := range [][2]int{{0, 0}, {4, 16}, {10, 10}} {
+		for _, sz := range [][2]int{{9, 58}, {10, 64}, {12, 80}, {16, 70}, {25, 70}, {24, 200}, {60, 90}} {
+			m, _, _ := makeModel(t)
+			m.cellW, m.cellH = cell[0], cell[1]
+			m.rows, m.cols = sz[0], sz[1]
+			out := clean(render(t, m))
+			for _, want := range []string{"De Música Ligera", "Soda Stereo", "Playing on Spotify", "44%"} {
+				if !strings.Contains(out, want) {
+					t.Errorf("cell %v, %v lacks %q:\n%s", cell, sz, want, out)
+				}
+			}
+		}
 	}
 }

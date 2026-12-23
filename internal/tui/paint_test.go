@@ -34,11 +34,7 @@ func TestPaintedBlockWidths(t *testing.T) {
 			t.Errorf("lineMeter(%d) width %d", cells, got)
 		}
 	}
-	for _, ln := range th.vbar(0.5, 9) {
-		if got := lipgloss.Width(ln); got != 1 {
-			t.Errorf("vbar cell width %d, want 1", got)
-		}
-	}
+
 }
 
 // The searching figure's behaviour: the arc pairs light up outward one frame

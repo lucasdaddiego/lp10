@@ -15,7 +15,7 @@ func TestHelpScrollsToEveryGroupAt80x24(t *testing.T) {
 	m, _, _ := makeModel(t)
 	m.rows, m.cols = 24, 80
 	body := func() string { // the frame below the header and the notice line
-		return strings.Join(strings.Split(clean(render(t, m)), "\n")[3:], "\n")
+		return strings.Join(strings.Split(clean(render(t, m)), "\n")[2:], "\n")
 	}
 	m.key(kr('?'))
 	first := body()
@@ -55,7 +55,7 @@ func TestHelpScrollsToEveryGroupAt80x24(t *testing.T) {
 		t.Errorf("→ should page down by %d, scrolled %d", m.diagPage(), m.diagScroll)
 	}
 	// it opens at its top, whatever the diagnostics' scroll was
-	m.key(kr('3'))
+	m.key(kr('4'))
 	for range 5 {
 		m.key(ke(kDown))
 	}

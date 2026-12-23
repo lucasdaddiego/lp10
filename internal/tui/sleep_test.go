@@ -111,9 +111,6 @@ func TestSleepFiresPauseOnceWhilePlaying(t *testing.T) {
 	if !m.sleepAt.IsZero() {
 		t.Error("the timer must disarm after firing")
 	}
-	if !m.flash["toggle"].After(time.Now()) {
-		t.Error("the fire should flash the play/pause button like the space bar")
-	}
 	// one-shot: the next tick sends nothing (and never a second POP that would resume)
 	m.dispatch(logicMsg{})
 	if got := collect(); len(got) != 0 {
@@ -187,32 +184,31 @@ func TestSleepLabelRoundsUpAndFlagsFinalMinute(t *testing.T) {
 func TestSleepShowsInHeaderAndKeepsWidth(t *testing.T) {
 	m, st, _ := makeModel(t)
 	now := time.Now()
-	W := FullCols - 6
-	base := stripANSI(m.headerRow(st.Snap(), now, W, true))
+	const W = 66
+	base := stripANSI(m.headerRow(st.Snap(), now, W))
 	if strings.Contains(base, GL["sleep"]) {
 		t.Fatalf("no timer armed but the header shows one: %q", base)
 	}
 	m.sleepAt = now.Add(30 * time.Minute)
-	for _, full := range []bool{true, false} {
-		styled := m.headerRow(st.Snap(), now, W, full)
-		plain := stripANSI(styled)
-		if !strings.Contains(plain, GL["sleep"]+" 30m") {
-			t.Errorf("full=%v: header %q lacks the countdown", full, plain)
-		}
-		if got := visWidth(styled); got != W {
-			t.Errorf("full=%v: header width = %d, want exactly %d", full, got, W)
-		}
+	styled := m.headerRow(st.Snap(), now, W)
+	plain := stripANSI(styled)
+	if !strings.Contains(plain, GL["sleep"]+" 30m") {
+		t.Errorf("header %q lacks the countdown", plain)
 	}
+	if got := visWidth(styled); got != W {
+		t.Errorf("header width = %d, want exactly %d", got, W)
+	}
+
 	// the final minute switches the countdown to the warn pen
 	m.sleepAt = now.Add(30 * time.Second)
-	final := m.headerRow(st.Snap(), now, W, true)
+	final := m.headerRow(st.Snap(), now, W)
 	if !strings.Contains(stripANSI(final), GL["sleep"]+" 30s") || !strings.Contains(final, m.sty.pens().warn.render(GL["sleep"]+" 30s")) {
 		t.Errorf("final-minute header = %q, want the countdown in the warn pen", stripANSI(final))
 	}
 	// disconnected: rides after the reconnecting status without breaking width
 	m.sleepAt = now.Add(30 * time.Minute)
 	st.Disconnect()
-	styled := m.headerRow(st.Snap(), now, W, true)
+	styled = m.headerRow(st.Snap(), now, W)
 	if plain := stripANSI(styled); !strings.Contains(plain, "connecting") || !strings.Contains(plain, GL["sleep"]) {
 		t.Errorf("disconnected header = %q, want status + countdown", plain)
 	}
@@ -221,8 +217,8 @@ func TestSleepShowsInHeaderAndKeepsWidth(t *testing.T) {
 	}
 }
 
-// The countdown reaches every face of the player: the mini line, and under
-// the idle screen's clock.
+// The countdown reaches every face of the player: the mini line, and
+// the header over the idle clock.
 func TestSleepShowsOnMiniLineAndIdleScreen(t *testing.T) {
 	m, st, _ := makeModel(t)
 	m.rows, m.cols = MiniRows-1, 120
@@ -231,15 +227,15 @@ func TestSleepShowsOnMiniLineAndIdleScreen(t *testing.T) {
 		t.Errorf("mini line = %q, want the countdown", got)
 	}
 	m.sleepCancel()
-	if got := stripANSI(m.renderMini(st.Snap())); strings.Contains(got, GL["sleep"]) {
+	if got := stripANSI(m.renderMini(st.Snap(), time.Now())); strings.Contains(got, GL["sleep"]) {
 		t.Errorf("mini line = %q, timer off but still shown", got)
 	}
 	mi, _, _ := modelWith(idleState())
 	mi.rows, mi.cols = 40, 120
 	mi.sleepAt = time.Now().Add(45 * time.Minute)
 	out := clean(render(t, mi))
-	if n := strings.Count(out, GL["sleep"]+" 45m"); n != 2 {
-		t.Errorf("idle screen shows the countdown %d times, want 2 (header + under the clock):\n%s", n, out)
+	if n := strings.Count(out, GL["sleep"]+" 45m"); n != 1 {
+		t.Errorf("idle screen shows the countdown %d times, want it in the header:\n%s", n, out)
 	}
 }
 

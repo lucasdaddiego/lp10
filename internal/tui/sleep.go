@@ -84,7 +84,6 @@ func (m *model) sleepFire(now time.Time, s protocol.Snapshot) {
 		return // the new link has not said yet whether the room plays
 	}
 	if pause {
-		m.flash["toggle"] = now.Add(FlashDuration)
 		m.send(tunnel.ToggleCode, 0)
 	}
 	m.sleepCancel()

@@ -481,15 +481,14 @@ func diagVerdict(d protocol.DiagnosticSnapshot, now time.Time) (worst int, why [
 }
 
 // diagMasthead is the top line of both layouts: the title, the health verdict
-// with the signals behind it (while connected), and the connection light +
-// clock.
+// with the signals behind it while connected, or that it is not.
 func (m *model) diagMasthead(d protocol.DiagnosticSnapshot, now time.Time, w int) string {
 	t := m.sty
-	hr, hrW := t.pens().acc.render("●")+t.pens().dim.render(" "+now.Format("15:04")), DispW("● 15:04")
+	hr, hrW := "", 0
 	if !d.Snapshot.Connected {
 		hr, hrW = stWarn.Render("● disconnected"), DispW("● disconnected")
 	}
-	left, leftW := t.sAcc.Bold(true).Render("diagnostics"), DispW("diagnostics")
+	left, leftW := t.sAcc.Bold(true).Render("System"), DispW("System")
 	if d.Snapshot.Connected {
 		word, pen := "healthy", t.sAcc
 		worst, why := diagVerdict(d, now)

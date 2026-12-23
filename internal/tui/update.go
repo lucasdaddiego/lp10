@@ -97,10 +97,10 @@ func (m *model) send(code string, val int) {
 }
 
 // syncViews tells the probe workers whether anyone is looking at what LSSDP
-// and ZeroConf find: the diagnostics show them, and the search view needs the
-// box's Spotify device ID until it has it.
+// and ZeroConf find: the system view shows them, and playing from Spotify and
+// reading from it need the box's Spotify device ID until it is known.
 func (m *model) syncViews() {
-	wanted := m.view == viewDiag || m.view == viewSearch && m.st.SpotifyDevice() == ""
+	wanted := m.view == viewDiag || m.st.SpotifyDevice() == "" && (m.view == viewSearch || m.sp.CanRead())
 	m.st.SetProbeQuiet(!wanted)
 }
 
@@ -149,7 +149,6 @@ func (m *model) do(action string) {
 			return
 		}
 	}
-	m.flash[action] = time.Now().Add(FlashDuration)
 	switch action {
 	case "toggle":
 		// The device's POP is a toggle: the flip here only keeps the screen a
@@ -158,10 +157,12 @@ func (m *model) do(action string) {
 		m.send(tunnel.ToggleCode, 0)
 	case "next":
 		m.send(tunnel.NextCode, 0)
+		m.pollSoon(time.Now())
 	case "prev":
 		// One PRE; on Spotify the device restarts the current track first, so
 		// skipping back is a double-press (device behavior, not modeled here).
 		m.send(tunnel.PrevCode, 0)
+		m.pollSoon(time.Now()) // a restart is no news on the tunnel
 	case "volup":
 		m.adjustVol(+m.cfg.VolStep)
 	case "voldn":
@@ -181,6 +182,10 @@ func (m *model) do(action string) {
 // Update is the Bubble Tea message loop.
 func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	next, cmd := m.dispatch(msg)
+	if m.kittyTx != "" { // drawn by the last View: the cells wait for the image
+		cmd = tea.Batch(tea.Raw(m.kittyTx), cmd)
+		m.kittyTx = ""
+	}
 	if len(m.pending) > 0 {
 		cmd = tea.Batch(append(m.pending, cmd)...)
 		m.pending = nil
@@ -208,6 +213,7 @@ func (m *model) dispatch(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.syncViews()    // the LAN probes follow the view on screen
 		now := time.Now()
 		m.trackConnection(s, now)
+		m.nowTick(s, now)
 		m.sleepFire(now, s) // after the connect summary, so a timer it cancels keeps the notice line
 		// The window title rides View (tea.View.WindowTitle under bubbletea v2),
 		// so the tick only has to keep the cached string current.
@@ -239,7 +245,16 @@ func (m *model) dispatch(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Quit
 		}
 		return m, nil
-	case searchDoneMsg, playDoneMsg, loginDoneMsg:
+	case nowMsg:
+		m.nowAnswer(msg, time.Now())
+		return m, nil
+	case coverMsg:
+		m.coverAnswer(msg)
+		return m, nil
+	case seekDoneMsg:
+		m.failNotice(requestError(msg.err), "")
+		return m, nil
+	case searchDoneMsg, playDoneMsg, queueDoneMsg, loginDoneMsg:
 		m.searchMsg(msg)
 		return m, nil
 	case tea.PasteMsg:
@@ -288,10 +303,8 @@ func (m *model) dispatchKeys(evs []keyEvent) (quit bool) {
 
 func (m *model) computeTitle(s protocol.Snapshot) string {
 	text := m.cfg.Name
-	if s.Track != nil {
-		if tt := trackTitle(s.Track); tt != "" {
-			text = GL["note"] + " " + tt
-		}
+	if label := m.playing(s, time.Now()).label(); label != "" {
+		text = GL["note"] + " " + label
 	}
 	var b strings.Builder
 	n := 0

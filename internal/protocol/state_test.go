@@ -1219,3 +1219,22 @@ func TestForeignLevelInsideTheHoldIsBridged(t *testing.T) {
 	st.ApplyVolume(25)
 	takeBridge(t, st, 0, false) // once
 }
+
+// A stop after playing is a pause, with or without a named track; a box that
+// has not played this run is idle, and so is one whose input changed.
+func TestPausedIsNotIdle(t *testing.T) {
+	st := NewState()
+	st.ApplyStatus("NET", false, 40, false)
+	if s := st.Snap(); s.Paused {
+		t.Error("a box that has not played is not paused")
+	}
+	st.ApplyPlaying(true)
+	st.ToggleOptimistic()
+	if s := st.Snap(); !s.Paused || s.Playing {
+		t.Errorf("after a pause: %+v", s)
+	}
+	st.ApplyStatus("BT", false, 40, false)
+	if st.Snap().Paused {
+		t.Error("another input has nothing paused")
+	}
+}

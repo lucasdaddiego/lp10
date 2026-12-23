@@ -200,7 +200,7 @@ func boot(t *testing.T, configTOML string) *session {
 			t.Error("the pty reader did not stop after the pty closed")
 		}
 	})
-	s.waitRaw(t, 0, "┗")
+	s.waitRaw(t, 0, "q quit")
 	return s
 }
 

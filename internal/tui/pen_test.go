@@ -33,9 +33,6 @@ func TestPenMatchesStyleRender(t *testing.T) {
 		{"warnB", stWarn.Bold(true), ps.warnB},
 		{"red", stRed, ps.red},
 		{"segOn", th.segOn, ps.segOn},
-		{"segOff", th.segOff, ps.segOff},
-		{"btnOn", th.btnOn, ps.btnOn},
-		{"btnOff", th.btnOff, ps.btnOff},
 		{"warmKnob", th.warmKnob, ps.warmKnob},
 		{"coolKnob", th.coolKnob, ps.coolKnob},
 		{"border", lipgloss.NewStyle().Foreground(th.border), ps.border},
@@ -67,13 +64,6 @@ func TestPenMatchesStyleRender(t *testing.T) {
 		if got, want := ps.mFill[i], th.fill[i].Render("━"); got != want {
 			t.Errorf("mFill[%d] %q != %q", i, got, want)
 		}
-	}
-	// the header's pre-rendered volume labels match building them fresh
-	if got, want := ps.volCell, ccell(th.sDim.Render("Vol"), volColW); got != want {
-		t.Errorf("volCell %q != %q", got, want)
-	}
-	if got, want := ps.mutedCell, ccell(stRed.Render("MUTED"), volColW); got != want {
-		t.Errorf("mutedCell %q != %q", got, want)
 	}
 	// and the cache is stable: same set every call
 	if th.pens() != ps {
@@ -113,80 +103,6 @@ func TestLineMeterMatchesPerCellReference(t *testing.T) {
 					t.Errorf("lineMeter(%v,%d) diverged from the per-cell reference", frac, cells)
 				}
 			}
-		}
-	}
-}
-
-// frameLines must reproduce the lipgloss pipeline byte-for-byte: ThickBorder
-// + BorderForeground + Padding(0,2,0,2) + Render, then Place(cols, rows) — which
-// is a geometric no-op because the framed block is already exactly cols×rows.
-func TestFrameMatchesLipgloss(t *testing.T) {
-	th := newTheme()
-	m := &model{sty: th}
-	for _, tc := range []struct{ rows, cols int }{{9, 60}, {20, 90}, {44, 150}} {
-		m.rows, m.cols = tc.rows, tc.cols
-		W := tc.cols - 6
-		// a realistic body: a full-width header, styled lines, empties,
-		// short lines — exactly rows-2 of them like the renderers emit.
-		lines := make([]string, tc.rows-2)
-		lines[0] = between(th.sAcc.Render("♪ LP10"), 6, th.sDim.Render("● 12:00"), 7, W)
-		for i := 1; i < len(lines); i++ {
-			switch i % 4 {
-			case 0: // full-width dim rule
-				lines[i] = th.sDmr.Render(strings.Repeat("─", W))
-			case 1:
-				lines[i] = ""
-			case 2:
-				lines[i] = th.sBri.Render("Song Title") + " " + th.sDim.Render("Artist")
-			default:
-				lines[i] = "plain text"
-			}
-		}
-		want := lipgloss.Place(tc.cols, tc.rows, lipgloss.Center, lipgloss.Center,
-			lipgloss.NewStyle().
-				Border(lipgloss.ThickBorder()).
-				BorderForeground(th.border).
-				Padding(0, 2, 0, 2).
-				Render(strings.Join(lines, "\n")))
-		got := m.frameLines(lines, W)
-		if got != want {
-			gl, wl := strings.Split(got, "\n"), strings.Split(want, "\n")
-			for i := range min(len(gl), len(wl)) {
-				if gl[i] != wl[i] {
-					t.Fatalf("%dx%d line %d:\n got %q\nwant %q", tc.cols, tc.rows, i, gl[i], wl[i])
-				}
-			}
-			t.Fatalf("%dx%d: line count %d vs %d", tc.cols, tc.rows, len(gl), len(wl))
-		}
-	}
-}
-
-// joinCols must reproduce JoinHorizontal + Split for the three player columns:
-// uniform art/vol columns, ragged mid lines with at least one exact-midW line
-// (the seek row guarantees that in the real layout).
-func TestJoinColsMatchesJoinHorizontal(t *testing.T) {
-	th := newTheme()
-	const midW = 40
-	art := []string{"AAAA", "AAAA", "AAAA", "AAAA"}
-	vol := []string{"  ██  ", "  ██  ", "  ██  ", " 42%  "}
-	mid := []string{
-		th.sBri.Render("Title"),
-		"",
-		th.sDim.Render(strings.Repeat("━", midW)), // the exact-width seek row
-		"short",
-	}
-	gap := spaces(artGap)
-	want := strings.Split(lipgloss.JoinHorizontal(lipgloss.Top,
-		strings.Join(art, "\n"), gap,
-		strings.Join(mid, "\n"), gap,
-		strings.Join(vol, "\n")), "\n")
-	got := joinCols(art, mid, vol, midW)
-	if len(got) != len(want) {
-		t.Fatalf("line count %d vs %d", len(got), len(want))
-	}
-	for i := range got {
-		if got[i] != want[i] {
-			t.Errorf("line %d:\n got %q\nwant %q", i, got[i], want[i])
 		}
 	}
 }

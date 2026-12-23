@@ -8,6 +8,7 @@ package tui
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/lucasdaddiego/lp10/internal/protocol"
 )
@@ -38,7 +39,8 @@ func TestRenderMiniArtistless(t *testing.T) {
 		Connected: true,
 		Track:     &protocol.Track{TrackName: "Solo"},
 		Vol:       30,
-	}))
+		Paused:    true,
+	}, time.Now()))
 	if !strings.Contains(out, "Solo") || strings.Contains(out, "—") {
 		t.Errorf("mini artist-less = %q, want the name with no dangling em-dash", out)
 	}

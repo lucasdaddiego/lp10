@@ -23,7 +23,7 @@ func TestIdleScreen(t *testing.T) {
 			t.Errorf("idle screen missing %q", want)
 		}
 	}
-	for _, absent := range []string{"Vol", "Playing", "Paused", GL["rew"]} {
+	for _, absent := range []string{"vol ", "Playing on", "Paused"} {
 		if strings.Contains(out, absent) {
 			t.Errorf("idle screen carries %q:\n%s", absent, out)
 		}
@@ -39,7 +39,7 @@ func TestIdleScreen(t *testing.T) {
 		t.Errorf("mini idle = %q", out)
 	}
 	// a narrow idle frame clips the hint rather than overflowing
-	m.rows, m.cols = 30, FullCols
+	m.rows, m.cols = 30, 70
 	render(t, m)
 }
 

@@ -1,6 +1,6 @@
 // The Bubble Tea model: its fields (controller + render state), construction,
 // and the terminal-geometry probe. The message loop lives in update.go, key
-// dispatch in keys.go, rendering in view.go / eq.go / diag.go / art.go.
+// dispatch in keys.go, rendering in view.go, player.go and a file per view.
 
 package tui
 
@@ -32,27 +32,21 @@ const (
 	// can't sit under a healthy masthead reading as a live fault.
 	diagErrWindow = 60 * time.Second
 
-	// Layout thresholds (rows × cols). Below mini -> one frameless line; below
-	// the full size -> a compact player with no art and no volume rail.
+	// Below this size (rows × cols) the window is one line.
 	MiniRows = 9
 	MiniCols = 58
-	FullRows = 25 // full dashboard (the framed cover beside the volume rail) needs the height
-	FullCols = 70 // the cover, a usable metadata column and the volume rail side by side
 )
-
-// actions is the focusable transport-button order in the now-playing pane.
-var actions = []string{"prev", "toggle", "next"}
 
 // view is which screen the frame shows. Exactly one is up at a time: the
 // player, or one of the three others reached by number, letter or tab — and
-// the help page behind ?. The header's view strip names them in this order.
+// the help page behind ?. The header's tabs name them in this order.
 type view int
 
 const (
 	viewPlayer view = iota
+	viewSearch
 	viewEQ
 	viewDiag
-	viewSearch
 	viewHelp
 )
 
@@ -60,8 +54,8 @@ const (
 // outside the cycle and behind ? alone.
 const numberedViews = 4
 
-// viewNames labels the view strip, in view order.
-var viewNames = [...]string{"player", "equalizer", "diagnostics", "search", "help"}
+// viewNames labels the tabs, in view order.
+var viewNames = [...]string{"playing", "search", "sound", "system", "help"}
 
 // miniMode reports whether the terminal is too small for the dashboard, so only
 // the one-line mini view renders (no EQ pane). Key dispatch and syncViews
@@ -79,8 +73,8 @@ type model struct {
 	cfg  config.Config
 	cmds chan workers.Command
 
-	focus int  // transport-button focus (index into actions)
 	view  view // the screen on show (viewPlayer … viewHelp)
+	barOn bool // the now-playing bar is under it (windowRows)
 
 	// the notice line (notice.go): what it says, until when, and in which pen
 	notice      string
@@ -110,7 +104,6 @@ type model struct {
 	motifLive  bool // the plasma motif was actually drawn last render (gates the fast frame tick)
 	searchLive bool // the connecting search figure was drawn last render (keeps the frame clock ticking while idle)
 	scroll     int  // tick counter driving the now-playing marquee (advances every tick)
-	flash      map[string]time.Time
 
 	// sleep timer (sleep.go): sleepAt is the host-side deadline at which the
 	// logic tick pauses playback (zero == off); sleepPreset is the index into
@@ -121,6 +114,13 @@ type model struct {
 	// the search view (search.go): the Spotify client and what is on screen
 	sp     *spotify.Client
 	search searchState
+	// what is playing (now.go), its cover as drawn (art.go) and its colour
+	now      nowState
+	covers   coverMode
+	artKey   artKey
+	artLines []string
+	kittyTx  string // an image for the terminal, sent by the next Update
+	tint     *tint
 	// pending are commands a key handler wants run; dispatch hands them over
 	pending []tea.Cmd
 
@@ -134,11 +134,6 @@ type model struct {
 	motifBlk []string
 	motifKey [3]int // w, h, frame the cache was built for
 
-	// volume-rail cache: the rail repaints only when the volume/mute/height
-	// change (see volRail), not on every animated frame.
-	volBlk []string
-	volKey volRailKey
-
 	interrupted bool // Ctrl-C, so Run can exit 130 (128 + SIGINT)
 
 	sty *theme
@@ -147,9 +142,8 @@ type model struct {
 func newModel(st *protocol.State, cfg config.Config, cmds chan workers.Command) *model {
 	m := &model{
 		st: st, cfg: cfg, cmds: cmds,
-		focus: 1,
-		flash: map[string]time.Time{},
-		sp:    spotify.New(""), // Run swaps in the one with the saved login
+		sp:     spotify.New(""), // Run swaps in the one with the saved login
+		covers: terminalCoverMode(),
 	}
 	m.cellW, m.cellH = cellPixelSize() // refreshed on every resize; squares the art box
 	// The window title rides every tea.View, so seed it before the first frame —

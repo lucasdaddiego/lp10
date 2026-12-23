@@ -62,7 +62,7 @@ func TestDiagLayoutsByWidth(t *testing.T) {
 	m.view = viewDiag
 	m.rows = 60
 
-	m.cols = diagCardsMinW + 6 // W = diagCardsMinW exactly: the wide layout
+	m.cols = diagCardsMinW + 2*margin // W = diagCardsMinW exactly: the wide layout
 	wide := clean(render(t, m))
 	secs := m.diagSections(st.DiagnosticView(), time.Now())
 	split := splitSections(secs)
@@ -76,7 +76,7 @@ func TestDiagLayoutsByWidth(t *testing.T) {
 		t.Errorf("wide: %d rows carry section rules, want fewer than %d (paired)", n, len(secs))
 	}
 
-	m.cols = diagCardsMinW + 5 // one column short: stacked
+	m.cols = diagCardsMinW + 2*margin - 1 // one column short: stacked
 	narrow := clean(render(t, m))
 	heads := sectionHeads(narrow)
 	if len(heads) != 4 {
@@ -88,7 +88,7 @@ func TestDiagLayoutsByWidth(t *testing.T) {
 		}
 	}
 	for _, out := range []string{wide, narrow} {
-		for _, want := range []string{"diagnostics", "● healthy", "● good   ● warn   ● fault", "u asks the vendor"} {
+		for _, want := range []string{"System", "● healthy", "● good   ● warn   ● fault", "u asks the vendor"} {
 			if !strings.Contains(out, want) {
 				t.Errorf("diagnostics lack %q:\n%s", want, out)
 			}
@@ -300,7 +300,6 @@ func TestDiagVerdict(t *testing.T) {
 func TestDiagMasthead(t *testing.T) {
 	m, _, _ := makeModel(t)
 	now := time.Now()
-	clock := now.Format("15:04")
 	live := protocol.DiagnosticSnapshot{Snapshot: protocol.Snapshot{Connected: true}, LastRx: now}
 	quiet := protocol.DiagnosticSnapshot{Snapshot: protocol.Snapshot{Connected: true}, LastRx: now.Add(-4 * time.Second)}
 	silent := protocol.DiagnosticSnapshot{Snapshot: protocol.Snapshot{Connected: true}, LastRx: now.Add(-7 * time.Second),
@@ -310,10 +309,10 @@ func TestDiagMasthead(t *testing.T) {
 		d    protocol.DiagnosticSnapshot
 		want []string
 	}{
-		{"healthy", live, []string{"diagnostics   ● healthy", "● " + clock}},
-		{"warn", quiet, []string{"diagnostics   ● warn · tunnel quiet", "● " + clock}},
-		{"fault", silent, []string{"diagnostics   ● fault · tunnel quiet · lssdp not answering"}},
-		{"disconnected", protocol.DiagnosticSnapshot{}, []string{"diagnostics", "● disconnected"}},
+		{"healthy", live, []string{"System   ● healthy"}},
+		{"warn", quiet, []string{"System   ● warn · tunnel quiet"}},
+		{"fault", silent, []string{"System   ● fault · tunnel quiet · lssdp not answering"}},
+		{"disconnected", protocol.DiagnosticSnapshot{}, []string{"System", "● disconnected"}},
 	}
 	for _, c := range cases {
 		for _, W := range []int{MiniCols - 6, 74, 114} {
@@ -490,7 +489,7 @@ func TestDiagScrollsWhenTallerThanTheFrame(t *testing.T) {
 	if scrolled == first || !strings.Contains(scrolled, "2 above") {
 		t.Errorf("↓↓ should scroll two rows and say so:\n%s", scrolled)
 	}
-	if !strings.Contains(scrolled, "diagnostics") {
+	if !strings.Contains(scrolled, "System") {
 		t.Error("the masthead stays put while the read-out scrolls")
 	}
 	m.key(ke(kRight)) // a page
@@ -594,7 +593,7 @@ func TestUpdateCheckSwitchedOffDoesNotHang(t *testing.T) {
 	m, st, _ := makeModel(t)
 	st.SetLSSDP(&protocol.LSSDPInfo{FW: "AR241CP_8747.29.2", State: "S", NetMode: "ETH0"})
 	m.rows, m.cols = 60, 160
-	m.key(kr('3'))
+	m.key(kr('4'))
 	m.key(kr('u'))
 	if out := clean(render(t, m)); strings.Contains(out, "checking…") {
 		t.Error("with the check switched off, u leaves the vendor line on \"checking…\" forever")

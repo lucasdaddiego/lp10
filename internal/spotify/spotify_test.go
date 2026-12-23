@@ -216,7 +216,7 @@ func TestAPIErrors(t *testing.T) {
 	}{
 		{403, `{"error":{"message":"Player command failed","reason":"PREMIUM_REQUIRED"}}`, "Premium"},
 		{403, `{"error":{"message":"User not registered"}}`, "User not registered"},
-		{429, ``, "wait 7 s"},
+		{429, ``, "wait 7s"},
 		{502, `<html>`, "HTTP 502"},
 		{200, `<html>`, "unreadable"},
 	} {
@@ -303,5 +303,81 @@ func TestSavedFileIsChecked(t *testing.T) {
 	}
 	if New("").SetClientID("short") == nil {
 		t.Error("a malformed client ID was accepted")
+	}
+}
+
+// The playback state names the device, the position and the cover; an empty
+// 204 means nothing is loaded. A song and an episode both read.
+func TestPlayerAndUpNext(t *testing.T) {
+	f := newFake(t)
+	c := f.loggedIn(t, "")
+	f.api = func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/me/player/queue" {
+			io.WriteString(w, `{"queue":[{"uri":"spotify:episode:e1","name":"Ep","show":{"name":"Show"},"images":[{"url":"http://plain"},{"url":"https://c/2"}]}]}`)
+			return
+		}
+		io.WriteString(w, `{"device":{"id":"dev1"},"is_playing":true,"progress_ms":61000,"item":{"uri":"`+testURI+`","name":"N","duration_ms":120000,"artists":[{"name":"A"}],"album":{"name":"B","images":[{"url":"https://c/1"},{"url":"https://c/small"}]}}}`)
+	}
+	p, err := c.Player(context.Background())
+	if err != nil || p == nil || p.DeviceID != "dev1" || !p.Playing || p.Position != 61*time.Second || p.Track.Cover != "https://c/1" ||
+		p.Track.Link() != "https://open.spotify.com/track/0123456789ABCDEFGHIJab" {
+		t.Errorf("Player = %+v, %v", p, err)
+	}
+	next, err := c.UpNext(context.Background())
+	if err != nil || len(next) != 1 || next[0].Artists != "Show" || next[0].Cover != "https://c/2" {
+		t.Errorf("UpNext = %+v, %v", next, err)
+	}
+	f.api = func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }
+	if p, err := c.Player(context.Background()); p != nil || err != nil {
+		t.Errorf("nothing loaded: %+v, %v", p, err)
+	}
+}
+
+func TestQueueAndSeek(t *testing.T) {
+	f := newFake(t)
+	c := f.loggedIn(t, "")
+	var got []string
+	f.api = func(w http.ResponseWriter, r *http.Request) {
+		got = append(got, r.Method+" "+r.URL.Path+" "+r.URL.Query().Encode())
+		w.WriteHeader(http.StatusNoContent)
+	}
+	if err := c.Queue(context.Background(), "d", testURI); err != nil {
+		t.Error(err)
+	}
+	if err := c.Seek(context.Background(), "d", -time.Second); err != nil {
+		t.Error(err)
+	}
+	want := []string{"POST /v1/me/player/queue device_id=d&uri=" + url.QueryEscape(testURI), "PUT /v1/me/player/seek device_id=d&position_ms=0"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Errorf("sent %v, want %v", got, want)
+	}
+	f.api = func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		io.WriteString(w, `{"error":{"message":"Player command failed: No active device found","reason":"NO_ACTIVE_DEVICE"}}`)
+	}
+	if err := c.Queue(context.Background(), "d", testURI); !errors.Is(err, ErrIdle) {
+		t.Errorf("queue on an idle box: %v", err)
+	}
+}
+
+// A login from before lp10 read the playback state keeps working, and says
+// that it cannot read; a new one can, and a refresh does not lose that.
+func TestScopeOfTheLogin(t *testing.T) {
+	f := newFake(t)
+	f.api = func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, `{}`) }
+	path := filepath.Join(t.TempDir(), "spotify.json")
+	c := f.loggedIn(t, path)
+	if c.CanRead() || !c.LoggedIn() {
+		t.Error("an old login should be a login without reading")
+	}
+	l, _ := c.StartLogin()
+	_ = l.Submit(RedirectURI + "?code=C&state=" + l.state)
+	if err := l.Wait(context.Background()); err != nil || !c.CanRead() {
+		t.Fatalf("new login: %v, can read %v", err, c.CanRead())
+	}
+	again := f.client(path)
+	_, _ = again.Search(context.Background(), "x")
+	if !again.CanRead() || !New(path).CanRead() {
+		t.Error("a refresh lost the scope")
 	}
 }

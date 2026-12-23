@@ -4,40 +4,8 @@
 package tui
 
 import (
-	"image/color"
-	"slices"
 	"testing"
-
-	tea "charm.land/bubbletea/v2"
 )
-
-// theme = auto draws the first frame dark: the terminal has not answered yet.
-// The light answer rebuilt the palette, but the volume rail, cached by volume,
-// mute and height alone, kept the dark colours until the volume changed.
-func TestThemeAnswerRepaintsTheVolumeRail(t *testing.T) {
-	light := tea.BackgroundColorMsg{Color: color.White}
-	m, st, _ := makeModel(t)
-	m.dispatch(tea.WindowSizeMsg{Width: 120, Height: 40})
-	render(t, m) // the frame before the terminal's answer
-	if m.volBlk == nil {
-		t.Fatal("setup: the full player should draw the rail")
-	}
-	m.Update(light)
-	if m.themeDark {
-		t.Fatal("setup: a white background should switch to the light palette")
-	}
-	render(t, m)
-	if want := m.buildVolRail(st.Snap(), len(m.volBlk)-1); !slices.Equal(m.volBlk, want) {
-		t.Errorf("after the light answer the rail kept the dark palette:\n got %q\nwant %q", m.volBlk[len(m.volBlk)-2], want[len(want)-2])
-	}
-	fresh, _, _ := makeModel(t)
-	fresh.dispatch(tea.WindowSizeMsg{Width: 120, Height: 40})
-	fresh.dispatch(light)
-	render(t, fresh)
-	if !slices.Equal(m.volBlk, fresh.volBlk) {
-		t.Error("the rail differs from one drawn light from the start")
-	}
-}
 
 // The warm (boost) and cool (cut) EQ knob colours — which signal a tone band's
 // sign (eqSliderRow) — are distinct, asserted at the style level so it's

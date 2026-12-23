@@ -17,8 +17,8 @@ import (
 func TestNoticeLineEvents(t *testing.T) {
 	m, _, _ := makeModel(t)
 	m.rows, m.cols = 40, 120
-	line := func() string { return stripANSI(strings.Split(render(t, m), "\n")[2]) }
-	if strings.TrimSpace(strings.Trim(line(), "┃")) != "" {
+	line := func() string { return stripANSI(strings.Split(render(t, m), "\n")[1]) }
+	if strings.TrimSpace(line()) != "" {
 		t.Errorf("notice line should start blank, got %q", line())
 	}
 	for _, step := range []struct {
@@ -32,13 +32,13 @@ func TestNoticeLineEvents(t *testing.T) {
 		{kr('S'), "sleep timer cancelled"},
 	} {
 		m.key(step.ev)
-		if got := strings.TrimSpace(strings.Trim(line(), "┃")); got != step.want {
+		if got := strings.TrimSpace(line()); got != step.want {
 			t.Errorf("notice = %q, want %q", got, step.want)
 		}
 	}
 	// it fades
 	m.noticeUntil = time.Now().Add(-time.Second)
-	if strings.TrimSpace(strings.Trim(line(), "┃")) != "" {
+	if strings.TrimSpace(line()) != "" {
 		t.Errorf("notice should have faded, got %q", line())
 	}
 	// a long notice is clipped to the row, and the warning pen differs from the plain one

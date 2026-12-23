@@ -32,9 +32,12 @@ type State struct {
 	source    string // the input: NET, BT, LINE-IN, USBPLAY ("" until read)
 	playing   bool
 	playKnown bool // the device has reported a play state on this connection
-	playHold  time.Time
-	vol       int
-	volHold   time.Time
+	// played: this input has played during this run, so when it stops it is
+	// paused rather than idle.
+	played   bool
+	playHold time.Time
+	vol      int
+	volHold  time.Time
 	// volLive: a volume read has arrived this run, so vol is the device's
 	// level and not the snapshot the previous run cached.
 	volLive bool
@@ -145,6 +148,10 @@ type Snapshot struct {
 	Service string // the latest VND word, "" until the device names one
 	Source  string // the input, "" until read
 	Playing bool
+	// Paused is a stop with something to go back to: a track is named, or the
+	// input has played this run (a run that starts mid-song has no name for
+	// it).
+	Paused bool
 	// PlayKnown is false until the device has reported its play state on
 	// this connection: before that Playing is the zero value, or the state
 	// from before the outage.
@@ -183,6 +190,7 @@ func (st *State) snapLocked() Snapshot {
 		Source:       st.source,
 		Playing:      st.playing,
 		PlayKnown:    st.playKnown,
+		Paused:       !st.playing && (st.played || st.track != nil),
 		Vol:          st.vol,
 		Muted:        st.muted,
 		VolLive:      st.volLive,
@@ -289,8 +297,14 @@ func (st *State) TakeVolumeBridge() (int, bool) {
 func (st *State) applyPlayLocked(playing bool, now time.Time) {
 	st.playKnown = true
 	if !held(st.playHold, now) {
-		st.playing = playing
+		st.setPlayingLocked(playing)
 	}
+}
+
+// setPlayingLocked is the one place the play flag changes.
+func (st *State) setPlayingLocked(playing bool) {
+	st.played = st.played || playing
+	st.playing = playing
 }
 
 // applySourceLocked records the input. A change drops the track and the
@@ -302,6 +316,7 @@ func (st *State) applySourceLocked(source string) {
 	}
 	if st.source != "" && source != st.source {
 		st.track, st.service = nil, ""
+		st.played = false
 	}
 	st.source = source
 }
@@ -371,7 +386,7 @@ func (st *State) ToggleOptimistic() bool {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	was := st.playing
-	st.playing = !was
+	st.setPlayingLocked(!was)
 	st.playHold = time.Now().Add(PlayHoldDuration)
 	return was
 }
@@ -392,7 +407,7 @@ func (st *State) PauseOptimistic() (pause, known bool) {
 	if !st.playing {
 		return false, true
 	}
-	st.playing = false
+	st.setPlayingLocked(false)
 	st.playHold = time.Now().Add(PlayHoldDuration)
 	return true, true
 }

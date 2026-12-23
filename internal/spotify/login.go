@@ -7,6 +7,7 @@
 package spotify
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -149,7 +150,7 @@ func (l *Login) Wait(ctx context.Context) error {
 	case r.RefreshToken == "":
 		return errors.New("login failed · no refresh token from Spotify")
 	}
-	if err := l.c.store(saved{ClientID: l.clientID, RefreshToken: r.RefreshToken}, r.AccessToken, expiry(r)); err != nil {
+	if err := l.c.store(saved{ClientID: l.clientID, RefreshToken: r.RefreshToken, Scope: cmp.Or(r.Scope, scope)}, r.AccessToken, expiry(r)); err != nil {
 		return fmt.Errorf("logged in, but the login could not be saved: %w", err)
 	}
 	return nil

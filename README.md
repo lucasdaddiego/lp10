@@ -1,7 +1,7 @@
 # lp10
 
 > One command, one screen — a terminal player and equalizer for the **Arylic LP10**
-> network audio streamer, driven over the device's own `:2018` control channel. No ssh, and no login unless you want Spotify search.
+> network audio streamer, driven over the device's own `:2018` control channel. No ssh, and no login unless you want Spotify's extras.
 
 [![CI](https://github.com/lucasdaddiego/lp10/actions/workflows/ci.yml/badge.svg)](https://github.com/lucasdaddiego/lp10/actions/workflows/ci.yml)
 [![Go Report Card](https://goreportcard.com/badge/github.com/lucasdaddiego/lp10)](https://goreportcard.com/report/github.com/lucasdaddiego/lp10)
@@ -12,25 +12,26 @@
 
 ```
 $ lp10
-┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
-┃  ♪ LP10 · Living  ● 21:10               Network  1 player  2 equalizer  3 diagnostics  4 search  ┃
-┃  connected · firmware AR241CP_8747.29.2 · MCU 29 · Spotify eSDK 3.216.31                         ┃
-┃                                                                                                  ┃
-┃  nothing playing                                                                                 ┃
-┃  start something on Spotify · AirPlay · Bluetooth                                                ┃
-┃                                                                                                  ┃
-┃  ⏸                                                                                               ┃
-┃                                                                                                  ┃
-┃   ◀◀   play   ▶▶                                                     vol ━━━━━━━●── 83%   mute   ┃
-┃                                                                                                  ┃
-┃                                                                                                  ┃
-┃        space play/pause · ↑↓ volume · m mute · s sleep · / search · 1-4 views · ? help · q quit  ┃
-┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+  LP10 · Living  ● 21:10                                             1 playing  2 search  3 sound  4 system
+
+  ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀   Fairies Wear Boots
+  ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀   Black Sabbath
+  ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀   Paranoid
+  ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+  ▀▀▀▀▀▀▀▀▀▀▀ the cover ▀▀▀▀▀▀▀▀▀   ▶ Playing on Spotify
+  ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀   1:01 ━━━━━━━━━●────────────────────────────── 6:13
+  ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+  ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀   vol ━━━━●─────────────────── 20%
+  ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+  ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀   Up next
+  ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀   Paranoid  Black Sabbath
+
+            space play/pause · ←→ seek · n p next/previous · ↑↓ volume · m mute · / search · ? help · q quit
 ```
 
 `lp10` turns the Arylic LP10 (a LibreWireless / LUCI network streamer) into a
-live terminal dashboard — a player, an equalizer, a diagnostics read-out and a
-Spotify search, one view at a time — from a single Go executable. No companion app, no
+live terminal dashboard — a player, a Spotify search, the sound controls and a
+system read-out, one view at a time — from a single Go executable. No companion app, no
 browser, no background daemon, no password: run `lp10`, get one screen.
 
 Since firmware `AR241CP_8747` (the vendor's 2026-09-30 OTA) the box has no
@@ -43,22 +44,25 @@ Spotify ZeroConf answers for its identity.
 
 - **Live now-playing** — the device pushes the title, artist and album over
   the tunnel each time the track changes, and the play state and the service
-  when playback starts or stops. A run that starts mid-track says "playing on
-  Spotify · the title shows when the track changes" until the next track.
-  There is no cover art, seek bar, position or format line: the tunnel
-  carries none of them, so the art panel is a procedural plasma motif (moving
-  while playing, frozen when paused). The title and artist are clickable
-  (OSC 8) and open a Spotify search.
-- **Four views, one screen** — `1` player · `2` equalizer · `3` diagnostics ·
-  `4` search,
-  named in the header strip (full names, then short names, then bare numerals
-  as the width shrinks); `tab` cycles them, `esc` returns to the player, `?` is
-  a help page with every key. Playback keys work from every view, so a track
-  can be paused from the diagnostics. The player's footer shows a second page
-  of the rarer keys for four seconds in every sixteen.
-- **Spotify search** (`/` or `4`) — type a song, pick it, and it plays on the LP10
-  this lp10 is connected to. Optional: it needs Spotify Premium and a one-time
-  login, made inside the view (see [Spotify search](#spotify-search)).
+  when playback starts or stops. The tunnel carries no cover, position or
+  length, and says nothing about a song that was already on when lp10 started.
+- **The cover, the position and what is up next** — with a
+  [Spotify login](#spotify-login), lp10 asks Spotify for the rest: the album cover (real
+  pixels in Ghostty and kitty, coloured half blocks elsewhere), a position bar
+  you can move with `←` / `→`, the title of a song joined midway, and the next
+  songs. The bars take the album's colour. It is shown only when Spotify says
+  it is about this very LP10. With no login, or for AirPlay and Bluetooth, a
+  plasma pattern stands in for the cover. The title, artist and album are
+  clickable (OSC 8).
+- **Four views, one screen** — `1` playing · `2` search · `3` sound ·
+  `4` system, as tabs in the header (bare numbers on a narrow window); `tab`
+  cycles them, `esc` returns to the player, `?` is a help page with every key.
+  Under every other view one row keeps the song, its position and the volume in
+  sight, and the playback keys work from every view but the search.
+- **Spotify search** (`2` or `/`) — type a song, pick it, and it plays on the LP10
+  this lp10 is connected to, or goes next in the queue (`ctrl+n`). Optional: it needs
+  Spotify Premium and a one-time login, made inside the view (see
+  [Spotify login](#spotify-login)).
 - **A notice line** under the header, in every view — a volume step names the
   level, mute says so, the sleep timer reports its state, and a lost
   connection warns. On connect it greets with what the box says about itself:
@@ -66,11 +70,10 @@ Spotify ZeroConf answers for its identity.
   (the LSSDP answer, the tunnel's `VER`, the Spotify engine's ZeroConf). Each
   notice fades after a couple of seconds; the row is always there, so nothing
   shifts.
-- **An idle clock** — connected with nothing playing, the full player shows
-  the time in large block digits and how to wake the box ("start something on
-  Spotify · AirPlay · Bluetooth" — the three services the box always runs; the
-  tunnel cannot say which others are switched on), so the terminal reads from
-  across the room.
+- **An idle clock** — with nothing playing, the player shows the time in large
+  block digits, so the terminal reads from across the room. A paused song stays
+  on screen for half an hour before the clock takes over, and the clock still
+  names it.
 - **A real mute** — `m` sends the MCU's own mute: the level stays where it is,
   and unmute brings the sound back at that level.
 - **The volume bridge** — on firmware 8747 the Spotify app's volume slider
@@ -81,14 +84,13 @@ Spotify ZeroConf answers for its identity.
   connection and every later level the device reports that lp10 did not set
   itself: the room follows the Spotify slider again, about 0.1–0.2 s behind
   it. Only while lp10 runs; the real fix is the vendor's.
-- **Equalizer** (`2` or `e`) — the EQ switch and its preset, treble / mid / bass
+- **Sound** (`3` or `e`) — the EQ switch and its preset, treble / mid / bass
   tone, the deep-bass switch and level, balance, and the output cap (Max
   volume) as wide slider rows, each with a note on what it does on this box.
   Driven over the device's own control channel. Paints instantly from a cached
   snapshot on launch.
-- **Diagnostics** (`3` or `i`) — a one-line **status band** — a color-coded
-  health verdict (`healthy` / `warn` / `fault`) with its reasons, and the
-  clock — over ruled sections, two columns on a wide terminal (a stacked
+- **System** (`4` or `i`) — a one-line **status band** — a color-coded
+  health verdict (`healthy` / `warn` / `fault`) with its reasons — over ruled sections, two columns on a wide terminal (a stacked
   read-out when narrow): the **audio** the tunnel reports (source, play state
   and title, volume and mute, Max volume, EQ), lp10's own **connection** to the
   box (the tunnel and the age of its last frame, the host, the LSSDP answer,
@@ -155,8 +157,8 @@ Spotify ZeroConf answers for its identity.
   permission granted to the terminal app (System Settings → Privacy & Security);
   without it lp10 quietly retries and arms the tap the moment it's granted.
   No-op on Linux.
-- **Adapts to the terminal** — the full dashboard, a compact frame, or a
-  one-line mini view, by size.
+- **Adapts to the terminal** — cover and song side by side, the song alone, or
+  one line, by size.
 - **Light on both ends** — one TCP connection and a status query every two
   seconds on the box's side, a single executable on yours (see
   [How it works](#how-it-works)).
@@ -176,34 +178,35 @@ lp10
 
 ## Keys
 
-The screen shows one **view** at a time — the **player**, the **equalizer**,
-the **diagnostics** or the **search** — named in the header's view strip with the one on show
-lit. `1`–`4` jump straight to a view, `tab` cycles them, `esc` returns to the
-player, and `?` opens a help page listing everything below.
+The window shows one **view** at a time — **playing**, **search**, **sound** or
+**system** — named in the header's tabs with the one on show lit.
 
 | Key | Action |
 |-----|--------|
-| `1` · `2` · `3` · `4` | player · equalizer · diagnostics · search |
+| `1` · `2` · `3` · `4` | playing · search · sound · system |
 | `/` | also opens the search |
 | `tab` / `shift-tab` | next view |
 | `esc` | back to the player |
 | `?` | help page (a second `?` closes it) |
-| `e` · `i` | also open the equalizer · diagnostics, and close them again |
+| `e` · `i` | also open sound · system, and close them again |
+| `l` | log in to Spotify |
 | `q` / `Q` | quit — from a view, first back to the player |
 
-**Player**
+**Playing**
 
 | Key | Action |
 |-----|--------|
-| `space` | play / pause |
+| `space` · `enter` | play / pause |
 | `n` / `p` | next / previous track |
 | `↑` / `↓` · `+` / `-` | volume ± step (`=` / `_` also work); like `m`, waits — with a notice — until the device has reported its volume this run, so a step is never taken from the last run's cached level |
-| `←` / `→` · `enter` | move the transport focus · press the focused button |
+| `←` / `→` | back / forward 10 seconds (Spotify, once logged in); quick presses add up and are sent as one |
 | `m` | mute / unmute in the device (the level stays where it is) |
 | `s` / `S` | sleep timer: arm / step the countdown (15 · 30 · 45 · 60 · 90 min, then off) / cancel |
 
-**Equalizer** — `↑` / `↓` select a control, `←` / `→` adjust it, `enter` flips
-a switch or steps the preset. **Diagnostics** — `↑` / `↓` scroll and `←` / `→`
+**Search** — type, `enter` searches and then plays the selected song, `↑` / `↓`
+select, `ctrl+n` puts it next in the queue, `ctrl+u` clears the text, `ctrl+l`
+logs out. **Sound** — `↑` / `↓` select a control, `←` / `→` adjust it, `enter` flips
+a switch or steps the preset. **System** — `↑` / `↓` scroll and `←` / `→`
 page when the read-out is taller than the terminal (the footer says how much is
 off-screen; the help page scrolls the same way); `u` asks the vendor's manifest
 whether the firmware is current — the one request that leaves the LAN, only on
@@ -212,7 +215,7 @@ baseline exists, the device section also says what moved since it — firmware,
 MCU or Spotify eSDK — or that nothing did.
 
 The playback keys (`space`, `n`, `p`, `m`, volume, the timer) work from every
-view that does not use the key itself — in the equalizer the arrows and
+view that does not use the key itself — in the sound view the arrows and
 `enter` are its own.
 
 > On Spotify, the device's "previous" first restarts the current track (seen on
@@ -223,21 +226,16 @@ the F7–F9 glyphs or their touch-bar equivalents) also work, from any app, whil
 lp10 is connected — see the media-keys bullet under [Features](#features) for
 the Accessibility grant this needs.
 
-The player adapts to the terminal size: the full **dashboard** (the framed art
-motif beside the now-playing column and a vertical volume rail, or the idle
-clock) at ≥ 25 rows / 70 cols, a **compact** frame (no art, inline volume, the
-source in the header) below that, and a one-line **mini** view below 9 rows /
-58 cols. The header's view strip shows the view names when they fit and bare
-numerals when they do not.
+The player adapts to the window: the cover beside the song when there is room
+(about 12 rows by 60 columns), the song alone below that, and a one-line
+**mini** view below 9 rows / 58 cols.
 
 There's no mouse support — lp10 is keyboard-only, so the terminal's native
-text selection and scrolling stay untouched. There's also no seek/scrub and no
-position — the device exposes no seek command, and the tunnel reports no
-position or duration.
+text selection and scrolling stay untouched.
 
-## Equalizer
+## Sound
 
-The equalizer view (`2` or `e`) drives the device's tone and output as a stack
+The sound view (`3` or `e`) drives the device's tone and output as a stack
 of wide rows — the **EQ** switch and the **Preset** it applies (Flat ·
 Classical · Pop · Jazz · Rock · Vocal, named by the device), the **Treble / Mid
 / Bass** tone, the deep-bass **Sub bass** switch and its **Sub level**,
@@ -264,9 +262,10 @@ the last-known values are restored instantly from cache on launch.
 > Spotify seem unable to turn the volume up (they hit the cap). Set it to 100
 > for the full range.
 
-## Spotify search
+## Spotify login
 
-`/` (or `4`) opens the search. The first time, the view walks through two steps,
+Search, the cover, the position and the next songs come from your own Spotify
+account. The first time, `l` or the search view (`2`, `/`) walks through two steps,
 both inside lp10:
 
 1. **Client ID.** Spotify wants every app registered, and lp10 ships without a
@@ -281,7 +280,11 @@ both inside lp10:
    a `127.0.0.1` page that cannot load: copy the page's address and paste it
    into lp10.
 
-After that: type, `enter` to search, `↑` / `↓` to select, `enter` to play. In this
+A login made before lp10 showed the cover still searches and plays; press `l`
+once to get one that can also see what is playing.
+
+In the search: type, `enter` to search, `↑` / `↓` to select, `enter` to play,
+`ctrl+n` to put the song next. In this
 view letters are text, so the playback hotkeys rest; `ctrl+u` clears the text and
 `ctrl+l` logs out. Spotify returns at most ten songs per search and lets a login
 live 180 days, after which lp10 asks for it again.
@@ -293,38 +296,36 @@ names it in the request. If Spotify does not list the box for your account
 app. The box streams from Spotify by itself, so the music goes on when lp10
 quits.
 
-## Diagnostics
+## System
 
-Press `3` or `i` for a read-out of the device, the connection, and what the
+Press `4` or `i` for a read-out of the device, the connection, and what the
 box says about itself without a login. A one-line **status band** answers "is
-the LP10 OK?" in a glance — a health verdict and the clock — over ruled
+the LP10 OK?" in a glance — a health verdict — over ruled
 sections. The sections run **alphabetically**, flowing down the left column and
 continuing down the right, with the split picked to balance the two heights (it
 collapses to a single stacked column when narrow):
 
 ```
-┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
-┃  ♪ LP10 · Living  ● 21:12                                                      1 player  2 equalizer  3 diagnostics  ┃
-┃                                                                                                                      ┃
-┃  diagnostics   ● healthy                                                                                    ● 21:12  ┃
-┃  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━  ┃
-┃  ─ audio ───────────────────────────────────────────────    ─ device ──────────────────────────────────────────────  ┃
-┃    source    Network                                          firmware  AR241CP_8747.29.2                            ┃
-┃    state     idle                                             mcu       29-1d316f0c-10                               ┃
-┃    volume    83%                                              eSDK      3.216.31-g317ae1c7                           ┃
-┃    max vol   100%                                             sweep     unchanged since Oct 1 21:05                  ┃
-┃    eq        off                                              vendor    up to date · checked 6.2s ago                ┃
-┃                                                                                                                      ┃
-┃  ─ connection ──────────────────────────────────────────    ─ hardware ────────────────────────────────────────────  ┃
-┃    tunnel    live · :2018 · last frame 0.6s ago               dac       MVSilicon BP10xx MCU · I2S in · tone/EQ/ba…  ┃
-┃    host      192.168.1.13                                     line in   3.5 mm aux · ADC unidentified (WM8904 decl…  ┃
-┃    lssdp     answered 12s ago · S · eth0                      line out  3.5 mm · 1 Vrms (no power amp)               ┃
-┃    spotify   answered 11s ago · :9095                         optical   S/PDIF TOSLINK ≤ 24-bit/192 kHz              ┃
-┃                                                               radio     dual-band 802.11ac · BT 5.0                  ┃
-┃                                                               soc       Amlogic A113L · 2× Cortex-A35                ┃
-┃                                                                                                                      ┃
-┃  live · u asks the vendor about updates · esc player · ? help                             ● good   ● warn   ● fault  ┃
-┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+  LP10 · Living  ● 21:12                                              1 playing  2 search  3 sound  4 system
+
+  System   ● healthy
+  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  ─ audio ───────────────────────────────────────────────    ─ device ──────────────────────────────────────────────
+    source    Network                                          firmware  AR241CP_8747.29.2
+    state     idle                                             mcu       29-1d316f0c-10
+    volume    83%                                              eSDK      3.216.31-g317ae1c7
+    max vol   100%                                             sweep     unchanged since Oct 1 21:05
+    eq        off                                              vendor    up to date · checked 6.2s ago
+
+  ─ connection ──────────────────────────────────────────    ─ hardware ────────────────────────────────────────────
+    tunnel    live · :2018 · last frame 0.6s ago               dac       MVSilicon BP10xx MCU · I2S in · tone/EQ/ba…
+    host      192.168.1.13                                     line in   3.5 mm aux · ADC unidentified (WM8904 decl…
+    lssdp     answered 12s ago · S · eth0                      line out  3.5 mm · 1 Vrms (no power amp)
+    spotify   answered 11s ago · :9095                         optical   S/PDIF TOSLINK ≤ 24-bit/192 kHz
+                                                               radio     dual-band 802.11ac · BT 5.0
+                                                               soc       Amlogic A113L · 2× Cortex-A35
+
+  live · u asks the vendor about updates · esc player · ? help                             ● good   ● warn   ● fault
 ```
 
 The **health verdict** (`healthy` / `warn` / `fault`) is the worst of the live
@@ -348,7 +349,7 @@ from a full teardown of the unit (`docs/TEARDOWN.md`), corrected by live
 probes: the DAC is the front-panel MCU itself, an MVSilicon BP10xx fed over
 I2S, which also runs every tone / preset / balance stage; the WM8904 the
 firmware declares isn't on the bus). A section with nothing to report is
-skipped. Volume and EQ settings live on the player and in the equalizer view;
+skipped. Volume and EQ settings live on the player and in the sound view;
 the audio section only reports them.
 
 The LSSDP and ZeroConf probes run once at startup (the connect greeting and the
@@ -373,7 +374,7 @@ framing and no auth (TEARDOWN §6.3):
   and applies what the device pushes on its own: the title, artist and album
   on a track change (plain UTF-8), the play state and the service, the
   Spotify app's volume changes. Nothing is pushed while a track plays, which
-  is why there is no position.
+  is why the position comes from Spotify.
 - **A silent link is a dead link** — a connection that delivers no frame for
   six seconds is closed and redialled with backoff (250 ms, doubling to 3 s).
   That also covers a quirk seen live: the box sometimes accepts a connection
@@ -437,13 +438,15 @@ framing and no auth (TEARDOWN §6.3):
   answer cannot inject an escape sequence or widen the frame.
 - **The Spotify login is optional, and it is a secret.** With it, lp10 keeps a
   refresh token in `~/.local/state/lp10/spotify.json` (readable by you alone).
-  Whoever has that file can search and start or stop playback on your account,
-  nothing more: that is the one scope lp10 asks for. lp10 never sees the
+  Whoever has that file can search, see what you are playing and control it,
+  nothing more: those are the scopes lp10 asks for. lp10 never sees the
   password. The login's return address listens on 127.0.0.1 only, only while a
   login waits, and takes only an answer to that login. `ctrl+l` deletes the
   token; to revoke it everywhere, remove the app in your Spotify account.
-- **What leaves the LAN.** The Spotify search, once set up (your searches and
-  the songs you start). Otherwise only `u` in the diagnostics (one manifest
+- **What leaves the LAN.** Spotify's part, once logged in: your searches,
+  the songs you start or queue, a look at the playback state on each change and
+  every ten seconds while Spotify may be playing (every minute while paused),
+  and the covers. Otherwise only `u` in the system view (one manifest
   request) and `lp10 sweep` (the manifest, the vendor's app index and one
   `HEAD` of the newest bundle). Each manifest request carries a random synthetic
   `deviceId`, never the box's MAC or serial. Nothing else lp10 does reaches
@@ -466,7 +469,7 @@ theme    = "auto"         # auto | light | dark  (auto follows the terminal's ba
 ```
 
 `user`, `ping_host`, `art` and `art_mode` are retired — they configured the
-ssh login, the device's ping target and the album art, which went with
+ssh login, the device's ping target and the old album art, which went with
 firmware 8747. A config that still sets one starts with a notice that names
 it, and the value is ignored. Unknown keys and values of the wrong type are
 reported the same way, so a typo never silently keeps the default.
@@ -550,7 +553,8 @@ internal/config/        config file (retired-key warnings), paths, typed snapsho
 internal/protocol/      the shared domain State, the typed Track, sanitising of every device string
 internal/tunnel/        the :2018 protocol: player and EQ codes, the one allowlist (Wire), frame parsing
 internal/discovery/     mDNS discovery, the LSSDP (UDP:1800) probe and fallback, Spotify ZeroConf
-internal/spotify/       the optional Spotify Web API client: PKCE login, search, play on one device
+internal/spotify/       the optional Spotify Web API client: PKCE login, search, the playback state, commands to one device
+internal/artwork/       the album cover: fetch, decode, half blocks and Kitty graphics
 internal/workers/       the tunnel worker (seed, poll, commands, volume bridge), the LSSDP / ZeroConf / OTA probes, persistence
 internal/mediakey/      macOS media-key event tap (play/next/prev system-wide)
 internal/atomicfile/    temp-sibling + fsync + rename writes for the persisted state

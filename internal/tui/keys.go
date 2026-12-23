@@ -108,8 +108,8 @@ func runeEvents(s string) []keyEvent {
 const pasteMax = 3
 
 // hotkeys are the characters the views act on as a bare key (viewKey,
-// playbackKey, key's q, the diagnostics' u).
-const hotkeys = "1234/?iIeEqQ np+=-_msSuU"
+// playbackKey, key's q, the system view's u, l).
+const hotkeys = "1234/?iIeEqQ np+=-_msSuUlL"
 
 // pasteEvents is what a bracketed paste stands for: one rune event per
 // character when every one is a hotkey and there are at most pasteMax, else
@@ -129,12 +129,12 @@ func pasteEvents(s string) []keyEvent {
 }
 
 // key dispatches one key event. The search view goes first: there a letter is
-// text, not a hotkey. Elsewhere the view strip is global — 1-4 and tab
+// text, not a hotkey. Elsewhere the tabs are global — 1-4 and tab
 // switch views, esc (and q, off the player) return to the player, ? toggles
 // the help page, and the letters e / i still open (and close) their view —
 // then the current view takes what is left. Playback keys work from
 // every view that does not claim the letter, so a track can be paused from
-// the diagnostics without leaving them.
+// the system view without leaving them.
 func (m *model) key(ev keyEvent) (quit bool) {
 	if m.miniMode() {
 		m.view = viewPlayer // only the player is drawn at mini size
@@ -204,6 +204,9 @@ func (m *model) viewKey(ev keyEvent) bool {
 		case '?':
 			m.toggleView(viewHelp)
 			return true
+		case 'l', 'L':
+			m.spotifyLogin()
+			return true
 		case 'i', 'I':
 			m.toggleView(viewDiag)
 			return true
@@ -216,7 +219,7 @@ func (m *model) viewKey(ev keyEvent) bool {
 }
 
 // setView shows a view. Nothing but the player is drawn at mini size, so the
-// switch is refused there. The diagnostics and the help page scroll by one
+// switch is refused there. The system view and the help page scroll by one
 // shared offset (diagWindow), so a change of view puts it back to the top:
 // each opens at its first row, never at the other's position.
 func (m *model) setView(v view) {
@@ -239,7 +242,7 @@ func (m *model) toggleView(v view) {
 	m.setView(v)
 }
 
-// scrollKey scrolls the diagnostics or the help page when either is taller
+// scrollKey scrolls the system view or the help page when either is taller
 // than the frame: ↑↓ by a row, ←→ by a page. The render clamps the offset, so
 // scrolling past either end is inert.
 func (m *model) scrollKey(ev keyEvent) bool {
@@ -258,7 +261,7 @@ func (m *model) scrollKey(ev keyEvent) bool {
 	return true
 }
 
-// updateCheck is u in the diagnostics: it asks the vendor's manifest directly
+// updateCheck is u in the system view: it asks the vendor's manifest directly
 // — the one request that leaves the LAN, so it is a deliberate keystroke,
 // never a side effect of opening the view. LP10_OTA_URL set empty switches the check off and its worker
 // never starts, so a raised request would leave the update line on
@@ -272,8 +275,8 @@ func (m *model) updateCheck() {
 	m.st.RequestOTA()
 }
 
-// playerKey is the player's own keys: arrows move the volume and the
-// transport focus, enter presses the focused button.
+// playerKey is the player's own keys: ↑↓ the volume, ←→ the place in the
+// song, enter the same as space.
 func (m *model) playerKey(ev keyEvent) bool {
 	switch ev.kind {
 	case kUp:
@@ -281,11 +284,11 @@ func (m *model) playerKey(ev keyEvent) bool {
 	case kDown:
 		m.do("voldn")
 	case kLeft:
-		m.focus = (m.focus - 1 + len(actions)) % len(actions)
+		m.seek(-seekStep)
 	case kRight:
-		m.focus = (m.focus + 1) % len(actions)
+		m.seek(+seekStep)
 	case kEnter:
-		m.do(actions[m.focus])
+		m.do("toggle")
 	default:
 		return false
 	}

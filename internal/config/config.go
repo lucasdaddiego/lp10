@@ -138,7 +138,7 @@ func applyTOML(cfg *Config, data map[string]any) (complaints []string) {
 		v := data[k]
 		want, known := configKeys[k]
 		if retiredKeys[k] {
-			complaints = append(complaints, fmt.Sprintf("%s ignored (retired: lp10 has no ssh and no album art since firmware AR241CP_8747)", k))
+			complaints = append(complaints, fmt.Sprintf("%s ignored (retired: ssh went with firmware AR241CP_8747, and the cover needs no setting)", k))
 			continue
 		}
 		if !known {

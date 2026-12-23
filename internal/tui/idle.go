@@ -1,11 +1,13 @@
-// The idle screen: when the box is connected and nothing is playing, the
-// player shows a large clock and names the sources that can wake the box, so
-// an idle terminal reads from across the room and says how to wake it.
+// The idle screen: with nothing playing, or a pause of half an hour, the
+// player shows a large clock, so an idle terminal reads from across the room,
+// and says how to get music going.
 
 package tui
 
 import (
 	"time"
+
+	"github.com/lucasdaddiego/lp10/internal/protocol"
 )
 
 // blockDigits is a 5-row block font for the clock: the ten digits and the
@@ -46,22 +48,25 @@ func bigClock(now time.Time) []string {
 // wakeHint is the line under "nothing playing": what would wake the box. The
 // tunnel cannot say which services are switched on, so it names the three the
 // box always runs.
-const wakeHint = "start something on Spotify · AirPlay · Bluetooth"
+const wakeHint = "press / to find a song · or start one on Spotify, AirPlay or Bluetooth"
 
-// renderIdle is the full player's body when the box is connected and nothing
-// plays: the clock, then what would wake it. Returned already sized to h rows
-// (the footer stays pinned below by the caller).
-func (m *model) renderIdle(now time.Time, W, h int) []string {
+// renderIdle is the player's body when nothing plays: the clock when there is
+// room for it, then what is paused, or what would wake the box.
+func (m *model) renderIdle(s protocol.Snapshot, now time.Time, W, h int) []string {
 	ps := m.sty.pens()
 	var mid []string
-	for _, row := range bigClock(now) {
-		mid = append(mid, ccell(ps.bri.render(row), W))
+	if h >= 9 {
+		for _, row := range bigClock(now) {
+			mid = append(mid, ccell(ps.bri.render(row), W))
+		}
+		mid = append(mid, "")
 	}
-	mid = append(mid, "",
-		ccell(ps.dim.render("nothing playing"), W),
-		ccell(ps.dmr.render(Clip(wakeHint, W)), W))
-	if lbl, _ := m.sleepLabel(now); lbl != "" {
-		mid = append(mid, ccell(ps.dmr.render(lbl), W))
+	what, how := "nothing playing", wakeHint
+	if label := m.playing(s, now).label(); label != "" {
+		what, how = "paused · "+label, "press space to go on"
+	} else if s.Paused {
+		what, how = "paused", "press space to go on"
 	}
+	mid = append(mid, ccell(ps.dim.render(Clip(what, W)), W), ccell(ps.dmr.render(Clip(how, W)), W))
 	return frameBody(mid, nil, h, true)
 }

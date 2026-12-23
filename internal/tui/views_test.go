@@ -7,54 +7,6 @@ import (
 	"time"
 )
 
-// The header's view strip names the four views with the one on show lit,
-// shortens the names, then falls back to bare numerals when even those do not
-// fit, and disappears below that.
-func TestViewStripAdaptsToWidth(t *testing.T) {
-	m, _, _ := makeModel(t)
-	m.view = viewDiag
-	cases := []struct {
-		room int
-		want string
-	}{
-		{46, "1 player  2 equalizer  3 diagnostics  4 search"},
-		{45, "1 play  2 eq  3 diag  4 search"},
-		{30, "1 play  2 eq  3 diag  4 search"},
-		{29, "1  2  3  4"},
-		{10, "1  2  3  4"},
-		{9, ""},
-	}
-	for _, c := range cases {
-		s, w := m.viewStrip(c.room)
-		if plain := stripANSI(s); plain != c.want || w != DispW(plain) {
-			t.Errorf("viewStrip(%d) = %q (%d), want %q", c.room, plain, w, c.want)
-		}
-	}
-	// the view on show is lit; the help page lights none (it is behind ?)
-	ps := m.sty.pens()
-	full, _ := m.viewStrip(80)
-	if !strings.Contains(full, ps.accB.render("3 diagnostics")) || strings.Contains(full, ps.accB.render("1 player")) {
-		t.Errorf("only the diagnostics should be lit: %q", full)
-	}
-	nums, _ := m.viewStrip(10)
-	if !strings.Contains(nums, ps.accB.render("3")) {
-		t.Errorf("the numeral strip should light 3: %q", nums)
-	}
-	m.view = viewHelp
-	if s, _ := m.viewStrip(80); strings.Contains(s, ps.accB.render("1 player")) || strings.Contains(s, ps.accB.render("3 diagnostics")) {
-		t.Errorf("help lights no view: %q", s)
-	}
-	// every view's header carries the strip, and the frame keeps its width
-	for _, v := range []view{viewPlayer, viewEQ, viewDiag, viewSearch, viewHelp} {
-		m.view = v
-		m.rows, m.cols = 40, 120
-		lines := strings.Split(clean(render(t, m)), "\n")
-		if !strings.Contains(lines[1], "1 player  2 equalizer  3 diagnostics  4 search") {
-			t.Errorf("view %s header lacks the strip: %q", viewNames[v], lines[1])
-		}
-	}
-}
-
 // The help page lists every view's keys and names no removed view or key.
 func TestHelpViewListsKeys(t *testing.T) {
 	m, _, _ := makeModel(t)
@@ -62,8 +14,8 @@ func TestHelpViewListsKeys(t *testing.T) {
 	m.key(kr('?'))
 	out := clean(render(t, m))
 	for _, want := range []string{
-		"── views", "── player", "── equalizer", "── diagnostics", "── search", "── everywhere",
-		"1 · 2 · 3 · 4", "player · equalizer · diagnostics · search", "play / pause", "next · previous track",
+		"── views", "── playing", "── sound", "── system", "── search", "── everywhere",
+		"1 · 2 · 3 · 4", "playing · search · sound · system", "play / pause", "next · previous track",
 		"mute (in the device: the level stays where it is)", "sleep timer", "ask the vendor's manifest about updates",
 		"esc · q · ? back to the player",
 	} {
@@ -71,13 +23,13 @@ func TestHelpViewListsKeys(t *testing.T) {
 			t.Errorf("help page missing %q", want)
 		}
 	}
-	for _, gone := range []string{"services", "logs", "night", "bedtime", "remaining", "seek", "cover"} {
+	for _, gone := range []string{"services", "logs", "night", "bedtime", "remaining"} {
 		if strings.Contains(strings.ToLower(out), gone) {
 			t.Errorf("help page names the removed %q:\n%s", gone, out)
 		}
 	}
 	// every key line fits the narrowest frame: clipped, never wider
-	assertWithin(t, "help at the narrowest", m.renderHelp(MiniCols-6), MiniCols-6)
+	assertWithin(t, "help at the narrowest", m.renderHelp(MiniCols-2*margin), MiniCols-2*margin)
 }
 
 // The playback keys reach the player from every view: a track can be paused
@@ -107,14 +59,46 @@ func TestPlaybackKeysWorkAcrossViews(t *testing.T) {
 func TestFooterRotation(t *testing.T) {
 	m, _, _ := makeModel(t)
 	m.scroll = 0
-	first := stripANSI(m.footerRow(120))
+	first := stripANSI(m.renderPlayer(m.st.Snap(), time.Now(), 120)[m.bodyRows()-1])
 	m.scroll = 130
-	second := stripANSI(m.footerRow(120))
-	if !strings.Contains(first, "space play/pause") || !strings.Contains(second, "S cancel sleep") || first == second {
+	second := stripANSI(m.renderPlayer(m.st.Snap(), time.Now(), 120)[m.bodyRows()-1])
+	if !strings.Contains(first, "space play/pause") || !strings.Contains(second, "S cancel it") || first == second {
 		t.Errorf("footer pages:\n%q\n%q", first, second)
 	}
 	m.scroll = 160
-	if got := stripANSI(m.footerRow(120)); got != first {
+	if got := stripANSI(m.renderPlayer(m.st.Snap(), time.Now(), 120)[m.bodyRows()-1]); got != first {
 		t.Errorf("footer should be back on the first page: %q", got)
+	}
+}
+
+// The tabs name the four views with the one on show lit, fall back to bare
+// numbers, and leave a header with no room for those.
+func TestTabsAdaptToWidth(t *testing.T) {
+	m, _, _ := makeModel(t)
+	m.view = viewSearch
+	const full = " 1 playing  2 search  3 sound  4 system "
+	for _, c := range []struct {
+		room int
+		want string
+	}{{DispW(full), full}, {DispW(full) - 1, " 1  2  3  4 "}, {numeralTabsW, " 1  2  3  4 "}, {numeralTabsW - 1, ""}} {
+		s, w := m.tabs(c.room)
+		if plain := stripANSI(s); plain != c.want || w != DispW(plain) {
+			t.Errorf("tabs(%d) = %q (%d), want %q", c.room, plain, w, c.want)
+		}
+	}
+	lit := func(label string) string { return m.sty.pens().segOn.render(label) }
+	if s, _ := m.tabs(80); !strings.Contains(s, lit(" 2 search ")) || strings.Contains(s, lit(" 1 playing ")) {
+		t.Errorf("only search should be lit: %q", s)
+	}
+	m.view = viewHelp
+	if s, _ := m.tabs(80); strings.Contains(s, lit(" 1 playing ")) || strings.Contains(s, lit(" 2 search ")) {
+		t.Errorf("help lights no tab: %q", s)
+	}
+	for v := range viewHelp + 1 {
+		m.view = v
+		m.rows, m.cols = 40, 120
+		if header, _, _ := strings.Cut(clean(render(t, m)), "\n"); !strings.Contains(header, full) {
+			t.Errorf("%s header lacks the tabs: %q", viewNames[v], header)
+		}
 	}
 }

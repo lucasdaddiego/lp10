@@ -5,54 +5,23 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/lucasdaddiego/lp10/internal/protocol"
 )
 
-// ---- controller: focus / quit / transport ------------------------------------
+// ---- controller: quit / transport ---------------------------------------------
 
-func TestQuitAndFocusKeys(t *testing.T) {
-	m, _, _ := makeModel(t)
+// On the player q quits, and enter is space: play or pause.
+func TestQuitAndEnterKeys(t *testing.T) {
+	m, _, collect := makeModel(t)
 	if !m.key(kr('q')) {
 		t.Error("q should quit from the player")
 	}
-	if m.focus != 1 {
-		t.Errorf("focus = %d, want 1", m.focus)
-	}
-	m.key(ke(kRight))
-	if m.focus != 2 {
-		t.Errorf("focus = %d, want 2", m.focus)
-	}
-	m.key(ke(kLeft))
-	m.key(ke(kLeft))
-	if m.focus != 0 {
-		t.Errorf("focus = %d, want 0", m.focus)
-	}
-	m.key(ke(kLeft))
-	if m.focus != len(actions)-1 {
-		t.Errorf("focus = %d, want wrap to %d", m.focus, len(actions)-1)
-	}
-	m.key(ke(kRight))
-	if m.focus != 0 {
-		t.Errorf("focus = %d, want wrap to 0", m.focus)
-	}
-}
-
-// Enter presses the focused transport button, each one its own tunnel action.
-func TestEnterPressesFocusedButton(t *testing.T) {
-	m, _, collect := makeModel(t)
-	for focus, want := range []string{"PRE", "POP", "NXT"} {
-		m.focus = focus
-		m.key(ke(kEnter))
-		if got := wire(collect()); !slices.Equal(got, []string{want}) {
-			t.Errorf("enter on %s sent %v, want [%s]", actions[focus], got, want)
-		}
-		if !m.flash[actions[focus]].After(time.Now()) {
-			t.Errorf("enter on %s did not flash its button", actions[focus])
-		}
+	m.key(ke(kEnter))
+	if got := wire(collect()); !slices.Equal(got, []string{"POP"}) {
+		t.Errorf("enter sent %v, want [POP]", got)
 	}
 }
 

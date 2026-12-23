@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	"charm.land/lipgloss/v2"
+
+	"github.com/lucasdaddiego/lp10/internal/artwork"
 )
 
 // theme holds the lipgloss styles and rendering primitives for the UI, built
@@ -32,10 +34,7 @@ type theme struct {
 	// field so the gauges don't rebuild the triple on every row.
 	sevs [3]lipgloss.Style
 
-	btnOn  lipgloss.Style // focused button
-	btnOff lipgloss.Style // unfocused button
-	segOn  lipgloss.Style // focused segmented (33%) transport button
-	segOff lipgloss.Style // unfocused segmented transport button
+	segOn lipgloss.Style // the tab of the view on show
 
 	penCache *penSet // per-profile flattened styles; see pens()
 }
@@ -60,10 +59,7 @@ func newThemeFor(dark bool) *theme {
 		t.track = fg("#3a4150") // empty meter/rail cells: a visible grey, not near-black
 		t.head = fg("#8af0d4")
 		t.warmKnob, t.coolKnob = fg("#ffc861"), fg("#86b6ff")
-		t.btnOn = lipgloss.NewStyle().Foreground(lipgloss.Color("#06231b")).Background(lipgloss.Color("#34d9ad")).Bold(true).Padding(0, 1)
-		t.btnOff = lipgloss.NewStyle().Foreground(lipgloss.Color("#6b7480")).Padding(0, 1)
 		t.segOn = lipgloss.NewStyle().Foreground(lipgloss.Color("#06231b")).Background(lipgloss.Color("#34d9ad")).Bold(true)
-		t.segOff = lipgloss.NewStyle().Foreground(lipgloss.Color("#aab3c0")).Background(lipgloss.Color("#1c222c"))
 	} else {
 		t.border = lipgloss.Color("#9aa3b0")
 		t.sAcc = fg("#0f8a6c")
@@ -77,10 +73,7 @@ func newThemeFor(dark bool) *theme {
 		t.track = fg("#c5ccd6")
 		t.head = fg("#0b6b54")
 		t.warmKnob, t.coolKnob = fg("#a86b00"), fg("#2b62c9")
-		t.btnOn = lipgloss.NewStyle().Foreground(lipgloss.Color("#f4fbf8")).Background(lipgloss.Color("#0f8a6c")).Bold(true).Padding(0, 1)
-		t.btnOff = lipgloss.NewStyle().Foreground(lipgloss.Color("#5d6672")).Padding(0, 1)
 		t.segOn = lipgloss.NewStyle().Foreground(lipgloss.Color("#f4fbf8")).Background(lipgloss.Color("#0f8a6c")).Bold(true)
-		t.segOff = lipgloss.NewStyle().Foreground(lipgloss.Color("#2a313b")).Background(lipgloss.Color("#e3e7ec"))
 	}
 	t.sevs = [3]lipgloss.Style{t.sAcc, stWarn, stRed}
 	return t
@@ -104,9 +97,7 @@ func (m *model) ensureTheme() {
 	}
 	if m.sty == nil || m.themeDark != dark {
 		m.sty, m.themeDark = newThemeFor(dark), dark
-		// What was painted in the old palette goes with it. The volume rail
-		// is cached by volume, mute and height alone, so it is dropped here.
-		m.volBlk = nil
+		m.tint = nil // made for the other background
 	}
 }
 
@@ -205,8 +196,7 @@ type penSet struct {
 	acc, accB          pen // accent; accent bold
 	bri, txt, dim, dmr pen
 	warn, warnB, red   pen
-	segOn, segOff      pen
-	btnOn, btnOff      pen
+	segOn              pen
 	warmKnob, coolKnob pen
 	border             pen
 
@@ -216,11 +206,6 @@ type penSet struct {
 	mFill  []string // "━" per fill ramp entry (seek/volume meters)
 	mHead  string   // "●" meter head
 	mTrack string   // "─" empty meter cell
-
-	// the header's volume-rail label, centred in its column — one lipgloss
-	// Width/Align render per process instead of one per frame.
-	volCell   string // "Vol" (dim)
-	mutedCell string // "MUTED" (alarm red)
 }
 
 // pens returns the flattened styles, building them on first use.
@@ -237,9 +222,6 @@ func (t *theme) pens() *penSet {
 			warnB:    stylePen(stWarn.Bold(true)),
 			red:      stylePen(stRed),
 			segOn:    stylePen(t.segOn),
-			segOff:   stylePen(t.segOff),
-			btnOn:    stylePen(t.btnOn),
-			btnOff:   stylePen(t.btnOff),
 			warmKnob: stylePen(t.warmKnob),
 			coolKnob: stylePen(t.coolKnob),
 			border:   stylePen(lipgloss.NewStyle().Foreground(t.border)),
@@ -254,8 +236,6 @@ func (t *theme) pens() *penSet {
 		for i := range t.fill {
 			ps.mFill[i] = t.fill[i].Render("━")
 		}
-		ps.volCell = ccell(ps.dim.render("Vol"), volColW)
-		ps.mutedCell = ccell(ps.red.render("MUTED"), volColW)
 		t.penCache = ps
 	}
 	return t.penCache
@@ -527,31 +507,6 @@ func lineMeterCells(frac float64, cells int, fillCells []string, headCell, track
 	return b.String()
 }
 
-// vbar renders a vertical bar h rows tall (top line first) for a graphic-EQ
-// band: filled from the bottom, brighter toward the top of the fill.
-func (t *theme) vbar(frac float64, h int) []string {
-	frac = clampF(frac)
-	filled := int(math.Round(frac * float64(h)))
-	trackCell := t.track.Render("▓") // a visible grey channel, not a faint ░
-	var fillCells []string
-	if filled > 0 {
-		fillCells = make([]string, len(t.fill))
-		for i := range t.fill {
-			fillCells[i] = t.fill[i].Render("█")
-		}
-	}
-	lines := make([]string, h)
-	for row := range h {
-		fromBottom := h - 1 - row
-		if fromBottom < filled {
-			lines[row] = fillCells[rampIdx(len(t.fill), fromBottom, h)]
-		} else {
-			lines[row] = trackCell
-		}
-	}
-	return lines
-}
-
 func clampF(f float64) float64 { return clampRange(f, 0, 1) }
 
 // Shared alert tokens: the warn amber and the bold alarm red used across the
@@ -560,3 +515,30 @@ var (
 	stWarn = lipgloss.NewStyle().Foreground(lipgloss.Color("#e0b34d"))
 	stRed  = lipgloss.NewStyle().Foreground(lipgloss.Color("#e2655f")).Bold(true)
 )
+
+// tint is the album's colour, taken from its cover: what the meters and the
+// play state wear while that cover is on screen.
+type tint struct {
+	acc   pen
+	mFill []string
+	mHead string
+}
+
+// newTint derives one from the cover's most prominent colour, for a dark or a
+// light background.
+func newTint(c color.RGBA, dark bool) *tint {
+	h, s, _ := artwork.RGBToHSL(c.R, c.G, c.B)
+	s = clampRange(s, 0.35, 0.85)
+	at := func(l float64) lipgloss.Style {
+		if !dark {
+			l = 0.90 - l*0.85 // the same steps, dark on light
+		}
+		r, g, b := hslRGB(h, s, l)
+		return lipgloss.NewStyle().Foreground(color.RGBA{R: r, G: g, B: b, A: 0xff})
+	}
+	t := &tint{acc: stylePen(at(0.66).Bold(true)), mHead: at(0.78).Render("●")}
+	for _, l := range []float64{0.34, 0.42, 0.50, 0.58, 0.68} {
+		t.mFill = append(t.mFill, at(l).Render("━"))
+	}
+	return t
+}

@@ -10,31 +10,33 @@ var helpGroups = []struct {
 	keys  [][2]string // key, meaning
 }{
 	{"views", [][2]string{
-		{"1 · 2 · 3 · 4", "player · equalizer · diagnostics · search"},
+		{"1 · 2 · 3 · 4", "playing · search · sound · system"},
 		{"tab", "next view"},
 		{"esc", "back to the player (q does the same, then quits from the player)"},
-		{"?", "this page · e i also open their view, and close it again"},
+		{"?", "this page · e i open sound and system, and close them again"},
 	}},
-	{"player", [][2]string{
+	{"playing", [][2]string{
 		{"space", "play / pause"},
 		{"n · p", "next · previous track"},
 		{"↑↓ · + −", "volume"},
 		{"m", "mute (in the device: the level stays where it is)"},
-		{"←→ enter", "pick a transport button and press it"},
+		{"←→", "back · forward 10 seconds (Spotify)"},
+		{"l", "log in to Spotify: the cover, the position and what is up next"},
 		{"s · S", "sleep timer: 15 → 30 → 45 → 60 → 90 min, then off · S cancels"},
 	}},
-	{"equalizer", [][2]string{
+	{"sound", [][2]string{
 		{"↑↓", "select a control"},
 		{"←→", "adjust it — the device echoes the value it applied"},
 		{"enter", "toggle a switch · step the preset"},
 	}},
-	{"diagnostics", [][2]string{
+	{"system", [][2]string{
 		{"↑↓ · ←→", "scroll · page, when the read-out is taller than the terminal"},
 		{"u", "ask the vendor's manifest about updates (the box asks by itself every 4 h)"},
 	}},
 	{"search", [][2]string{
 		{"/", "search Spotify and play on this LP10 (the first time: set up and log in)"},
 		{"enter", "search · then play the selected song"},
+		{"ctrl+n", "put the selected song next in the queue"},
 		{"↑↓", "select a song"},
 		{"ctrl+u · ctrl+l", "clear the text · log out of Spotify"},
 	}},

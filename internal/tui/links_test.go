@@ -3,6 +3,7 @@ package tui
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"charm.land/lipgloss/v2"
 )
@@ -55,10 +56,10 @@ func TestOsc8ZeroWidth(t *testing.T) {
 // The title line carries a clickable Spotify link, and the OSC 8 wrapper must
 // never inflate a line's measured width — not even when the title overflows
 // and is marquee-windowed, the path that runs dispWindow and then wraps it.
-func TestMetaLinesHyperlinked(t *testing.T) {
+func TestSongLinesHyperlinked(t *testing.T) {
 	m, _, _ := makeModel(t)
 	m.sty = newTheme()
-	lines := m.metaLines(m.st.Snap(), 40)
+	lines := m.songLines(m.playing(m.st.Snap(), time.Now()), 40)
 	if len(lines) < 2 {
 		t.Fatalf("got %d meta lines", len(lines))
 	}
@@ -70,7 +71,7 @@ func TestMetaLinesHyperlinked(t *testing.T) {
 	}
 	m.scroll = 7 // mid-marquee, exercises dispWindow edge-straddling
 	const w = 8  // narrower than every metadata line -> all overflow and scroll
-	for i, ln := range m.metaLines(m.st.Snap(), w) {
+	for i, ln := range m.songLines(m.playing(m.st.Snap(), time.Now()), w) {
 		if got := lipgloss.Width(ln); got > w {
 			t.Errorf("line %d width %d exceeds column %d: %q", i, got, w, ln)
 		}

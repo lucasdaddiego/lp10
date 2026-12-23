@@ -6,8 +6,8 @@
 // The login is OAuth's Authorization Code flow with PKCE under the user's own
 // client ID, so there is no client secret. lp10 never sees the password: the
 // browser hands back a one-time code (login.go), traded here for a refresh
-// token, which is the one thing kept on disk (0600). It carries a single
-// scope, starting playback; searching needs none.
+// token, which is the one thing kept on disk (0600). Its scopes let it see and
+// control playback, nothing else; searching needs none.
 package spotify
 
 import (
@@ -21,6 +21,8 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -33,7 +35,8 @@ const (
 	defAccounts = "https://accounts.spotify.com"
 	defAPI      = "https://api.spotify.com"
 
-	scope = "user-modify-playback-state"
+	readScope = "user-read-playback-state"
+	scope     = "user-modify-playback-state user-read-currently-playing " + readScope
 
 	// SearchLimit is the most results Spotify returns for one search request.
 	SearchLimit = 10
@@ -50,6 +53,8 @@ var (
 	ErrLogin = errors.New("log in to Spotify again")
 	// ErrNoDevice means Spotify does not list the device for this account.
 	ErrNoDevice = errors.New("this LP10 is not on your Spotify device list · pick it once in the Spotify app")
+	// ErrIdle means the device has nothing loaded to act on.
+	ErrIdle = errors.New("nothing is loaded on this LP10 · play a song first")
 	// ErrPremium means the account may not start playback.
 	ErrPremium = errors.New("starting playback needs Spotify Premium")
 )
@@ -62,17 +67,14 @@ var (
 // ValidClientID reports whether s has the shape of a dashboard client ID.
 func ValidClientID(s string) bool { return clientIDRe.MatchString(s) }
 
-// Track is one search result, its text already safe for the terminal.
-type Track struct {
-	URI, Name, Artists, Album string
-	Duration                  time.Duration
-}
-
 // saved is the file: the client ID and the refresh token. The access token
 // lives an hour and stays in memory.
 type saved struct {
 	ClientID     string `json:"client_id"`
 	RefreshToken string `json:"refresh_token,omitempty"`
+	// Scope is what the login was granted: one made before lp10 showed the
+	// cover cannot read the playback state.
+	Scope string `json:"scope,omitempty"`
 }
 
 // Client is safe for concurrent use. mu guards the fields and is never held
@@ -150,6 +152,13 @@ func (c *Client) LoggedIn() bool {
 	return c.saved.RefreshToken != ""
 }
 
+// CanRead reports whether the login may read the playback state.
+func (c *Client) CanRead() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.saved.RefreshToken != "" && slices.Contains(strings.Fields(c.saved.Scope), readScope)
+}
+
 // SetClientID saves the client ID and drops any login made under another.
 func (c *Client) SetClientID(id string) error {
 	if !ValidClientID(id) {
@@ -169,6 +178,7 @@ func (c *Client) Logout() error {
 type tokenReply struct {
 	AccessToken  string `json:"access_token"`
 	RefreshToken string `json:"refresh_token"`
+	Scope        string `json:"scope"`
 	ExpiresIn    int    `json:"expires_in"`
 	Error        string `json:"error"`
 }
@@ -298,11 +308,18 @@ func (c *Client) call(ctx context.Context, method, path string, q url.Values, in
 			continue
 		case status < 200 || status > 299:
 			return apiError(status, header, body)
-		case out != nil && json.Unmarshal(body, out) != nil:
+		case out != nil && status != http.StatusNoContent && json.Unmarshal(body, out) != nil:
 			return errors.New("unreadable answer from Spotify")
 		}
 		return nil
 	}
+}
+
+// WaitError is Spotify's 429: ask nothing more until After has passed.
+type WaitError struct{ After time.Duration }
+
+func (e *WaitError) Error() string {
+	return "too many requests · Spotify asks to wait " + e.After.String()
 }
 
 // apiError words a failed Web API answer for the notice line.
@@ -322,66 +339,12 @@ func apiError(status int, header http.Header, body []byte) error {
 		return ErrPremium
 	case status == http.StatusTooManyRequests:
 		if s := protocol.Bounded(header.Get("Retry-After"), 8); s != "" {
-			return fmt.Errorf("too many requests · Spotify asks to wait %s s", s)
+			n, _ := strconv.Atoi(s)
+			return &WaitError{After: time.Duration(max(n, 1)) * time.Second}
 		}
-		return errors.New("too many requests · try again in a moment")
+		return &WaitError{After: time.Minute}
 	case msg != "":
 		return fmt.Errorf("refused by Spotify: %s", msg)
 	}
 	return fmt.Errorf("request failed at Spotify (HTTP %d)", status)
-}
-
-// Search returns up to SearchLimit tracks for query.
-func (c *Client) Search(ctx context.Context, query string) ([]Track, error) {
-	var r struct {
-		Tracks struct {
-			Items []struct {
-				URI        string `json:"uri"`
-				Name       string `json:"name"`
-				DurationMS int64  `json:"duration_ms"`
-				IsPlayable *bool  `json:"is_playable"`
-				Artists    []struct {
-					Name string `json:"name"`
-				} `json:"artists"`
-				Album struct {
-					Name string `json:"name"`
-				} `json:"album"`
-			} `json:"items"`
-		} `json:"tracks"`
-	}
-	q := url.Values{"q": {query}, "type": {"track"}, "limit": {fmt.Sprint(SearchLimit)}}
-	if err := c.call(ctx, http.MethodGet, "/v1/search", q, nil, &r); err != nil {
-		return nil, err
-	}
-	var out []Track
-	for _, it := range r.Tracks.Items {
-		if !trackURIRe.MatchString(it.URI) || it.IsPlayable != nil && !*it.IsPlayable {
-			continue
-		}
-		names := make([]string, 0, len(it.Artists))
-		for _, a := range it.Artists {
-			names = append(names, a.Name)
-		}
-		out = append(out, Track{
-			URI: it.URI, Name: protocol.Bounded(it.Name, maxField),
-			Artists: protocol.Bounded(strings.Join(names, ", "), maxField),
-			Album:   protocol.Bounded(it.Album.Name, maxField), Duration: time.Duration(max(it.DurationMS, 0)) * time.Millisecond,
-		})
-	}
-	return out, nil
-}
-
-// Play starts one track on the device with this Spotify ID, and on no other:
-// an empty ID is refused, since Spotify would take it to mean whichever
-// device is active.
-func (c *Client) Play(ctx context.Context, deviceID, uri string) error {
-	if deviceID == "" {
-		return ErrNoDevice
-	}
-	err := c.call(ctx, http.MethodPut, "/v1/me/player/play", url.Values{"device_id": {deviceID}},
-		map[string][]string{"uris": {uri}}, nil)
-	if err != nil && strings.Contains(strings.ToLower(err.Error()), "device not found") {
-		return ErrNoDevice
-	}
-	return err
 }
