@@ -25,15 +25,30 @@ const (
 const untitledHint = "the title shows when the song changes"
 
 // loginHint is where the cover, the position and the missing title come from.
-const loginHint = "press l: log in to Spotify for the cover"
+// It fits the narrowest column a cover leaves (columnMinW): a hint cut short
+// names neither the key nor the reason.
+const loginHint = "l · log in to Spotify for the cover"
+
+// sourceName is where the music comes from, in the device's words unless
+// Spotify knows better: its Connect engine plays on the network input, and
+// the tunnel names the service only when one starts, so a session lp10 joins
+// midway reads "Network". Spotify naming this box as the one that plays
+// (now.pb) settles it.
+func (m *model) sourceName(s protocol.Snapshot) string {
+	name := SourceName(s)
+	if (name == "Network" || name == "") && m.now.pb != nil {
+		return "Spotify"
+	}
+	return name
+}
 
 // stateText is the play state in words, with where it plays from.
-func stateText(s protocol.Snapshot) string {
+func (m *model) stateText(s protocol.Snapshot) string {
 	word := "Paused"
 	if s.Playing {
 		word = "Playing"
 	}
-	if src := SourceName(s); src != "" {
+	if src := m.sourceName(s); src != "" {
 		word += " on " + src
 	}
 	return word
@@ -50,7 +65,7 @@ func (m *model) renderMini(s protocol.Snapshot, now time.Time) string {
 	case m.idle(s, now):
 		return ps.dim.render(Clip(GL["note"]+" nothing playing", room))
 	}
-	line := playMark(s) + " " + cmp.Or(m.playing(s, now).label(), stateText(s)) + "  " + volumeText(s)
+	line := playMark(s) + " " + cmp.Or(m.playing(s, now).label(), m.stateText(s)) + "  " + volumeText(s)
 	if lbl, _ := m.sleepLabel(now); lbl != "" {
 		line += "  " + lbl
 	}
@@ -181,18 +196,20 @@ func (m *model) songLines(g *song, w int) []string {
 }
 
 // connectingLines say what lp10 is waiting for. The LSSDP probe needs no
-// tunnel, so it can tell a box that is up from one that is not there.
+// tunnel, so it can tell a box that is up from one that is not there. The
+// lines wrap: beside the figure the column is narrow, and the half that a
+// clip would cut is the half that says what is wrong.
 func (m *model) connectingLines(s protocol.Snapshot, w int) []string {
 	ps := m.sty.pens()
 	out := []string{ps.bri.render(Clip("connecting to LP10…", w))}
 	if s.Error != "" {
-		out = append(out, ps.dim.render(Clip(friendlyError(s.Error), w)))
+		out = append(out, wrapped(ps.dim, friendlyError(s.Error), w)...)
 	}
 	switch {
 	case s.LSSDPAlive && time.Since(s.LSSDPAt) < lssdpFresh:
-		out = append(out, ps.dmr.render(Clip("device is up on the LAN · :2018 not answering yet", w)))
+		out = append(out, wrapped(ps.dmr, "device is up on the LAN · :2018 not answering yet", w)...)
 	case !s.LSSDPProbeAt.IsZero():
-		out = append(out, ps.dmr.render(Clip("device not answering on the LAN", w)))
+		out = append(out, wrapped(ps.dmr, "device not answering on the LAN", w)...)
 	}
 	return out
 }
@@ -206,7 +223,7 @@ func (m *model) stateRow(s protocol.Snapshot, w int) string {
 		word, pen = "Playing", m.accent()
 	}
 	row := pen.render(playMark(s) + " " + word)
-	if src := SourceName(s); src != "" {
+	if src := m.sourceName(s); src != "" {
 		row += ps.dim.render(" on ") + ps.brandPen(src).render(src)
 	}
 	return clipStyled(row, w)

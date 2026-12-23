@@ -46,7 +46,7 @@ func dashes(n int) string {
 
 // ccell centres an already-styled string in a colW-wide block via lipgloss
 // (display-width aware, ANSI-safe), so labels, bars, and values of differing
-// widths line up identically — the volume rail and the EQ bands lean on it.
+// widths line up identically — the idle screen leans on it.
 //
 // Do NOT "optimise" this into plain padding. Style.Width(w) does not only pad:
 // it also WRAPS content wider than w onto extra lines. Every caller happens to

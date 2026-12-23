@@ -29,9 +29,16 @@ func Cleanup() {
 // goBuildArgs returns the `go build` args for the lp10 binary, adding coverage
 // instrumentation when LP10_COVERDIR is set so the e2e subprocess execution of
 // main/tui.Run/the workers counts toward the merged integration-coverage
-// profile (the `make cover` flow). Without it, the binary builds plain.
+// profile (the `make cover` flow). Without it, the binary builds plain. Under
+// `go test -race` the binary is built with the race detector too: the pty
+// sessions are the only tests that reach main, tui.Run's signal handling and
+// the teardown, and a race there ends the binary with exit code 66, which no
+// session expects.
 func goBuildArgs(bin, pkg string) []string {
 	args := []string{"build"}
+	if raceEnabled {
+		args = append(args, "-race")
+	}
 	if os.Getenv("LP10_COVERDIR") != "" {
 		// Module-absolute pattern (not ./...): this build runs with the test's CWD
 		// (e.g. internal/e2e), where ./... would match nothing in the binary.

@@ -28,22 +28,24 @@ const (
 	probeQuietPoll = 2 * time.Second
 )
 
-// lssdpHost is the probe target: the configured host, or LP10_LSSDP_HOST
-// (tests point it at a local responder or nowhere; empty disables the
-// worker entirely, as the hermetic e2e runs do).
-func lssdpHost(cfg config.Config) (string, bool) {
+// lssdpHost is the probe target: where the box is now (deviceHost), or
+// LP10_LSSDP_HOST (tests point it at a local responder or nowhere; empty
+// disables the worker entirely, as the hermetic e2e runs do).
+func lssdpHost(st *protocol.State, cfg config.Config) (string, bool) {
 	if h, set := os.LookupEnv("LP10_LSSDP_HOST"); set {
 		return h, h != ""
 	}
-	return cfg.Host, cfg.Host != ""
+	h := deviceHost(st, cfg)
+	return h, h != ""
 }
 
 func lssdpWorker(ctx context.Context, control *runControl, st *protocol.State, cfg config.Config) {
-	host, ok := lssdpHost(cfg)
-	if !ok {
+	if _, ok := lssdpHost(st, cfg); !ok {
 		return
 	}
 	probe := func() {
+		// asked every probe: a search may have found the box at a new address
+		host, _ := lssdpHost(st, cfg)
 		info, ok := discovery.ProbeLSSDP(ctx, host, lssdpTimeout)
 		if !ok {
 			st.SetLSSDP(nil)

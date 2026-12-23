@@ -122,6 +122,41 @@ func TestOTACheckVerdicts(t *testing.T) {
 	}
 }
 
+// At is when the verdict landed — the answer, or the failure — not when the
+// request left: the server notes when it saw the request, and the verdict
+// must not be older than that.
+func TestOTACheckStampsTheAnswer(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	var seen time.Time
+	reply := `{"errorCode":1001,"errorString":"No update available"}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		mu.Lock()
+		seen = time.Now()
+		code, body := http.StatusOK, reply
+		if strings.Contains(r.URL.Path, "fail") {
+			code, body = http.StatusInternalServerError, "oops"
+		}
+		mu.Unlock()
+		w.WriteHeader(code)
+		_, _ = w.Write([]byte(body))
+	}))
+	defer srv.Close()
+	for _, url := range []string{srv.URL, srv.URL + "/fail"} {
+		v := OTACheck(context.Background(), url, "AR241CP_8747")
+		mu.Lock()
+		at := seen
+		mu.Unlock()
+		if v.At.Before(at) {
+			t.Errorf("%s: At is %v before the vendor saw the request, want when the verdict (%+v) landed", url, at.Sub(v.At), v)
+		}
+	}
+	if v := OTACheck(context.Background(), srv.URL, "not a build"); v.At.IsZero() {
+		t.Error("a verdict that never left carries no time")
+	}
+}
+
 // The vendor offers a bundle to one deviceId five times, then answers "no
 // update" to that id: every check carries an id of its own, so the sixth and
 // later ones still see the offer.

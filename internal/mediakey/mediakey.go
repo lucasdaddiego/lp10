@@ -23,8 +23,9 @@ const (
 
 // Config wires the tap to the application.
 type Config struct {
-	// OnKey is called (on the tap's thread) for each handled key-down while
-	// Connected reports true. It must be safe to call from another goroutine and
+	// OnKey is called (on the tap's thread) for each handled key press — once
+	// per press, however long the key is held — while Connected reports true.
+	// It must be safe to call from another goroutine and
 	// must not block — hand the event off (e.g. tea.Program.Send) and return.
 	OnKey func(Key)
 	// Connected reports whether lp10 is currently connected to the device. When
@@ -60,15 +61,29 @@ func classify(keyCode int) Key {
 	return KeyNone
 }
 
+// nxKeyDown is the key state of a press in a system-defined aux-button event
+// (0x0B is a release).
+const nxKeyDown = 0x0A
+
+// decodeAux splits the data1 of a system-defined aux-button event: the NX key
+// code in its high word, the key state in the next byte, and in the low bit
+// the auto-repeat flag, which marks a press sent again because the key is
+// still held.
+func decodeAux(data1 int) (keyCode, keyState int, repeat bool) {
+	return data1 >> 16 & 0xFFFF, data1 >> 8 & 0xFF, data1&1 != 0
+}
+
 // decide reports whether to fire the action (act) and whether to consume the
-// event so other apps never see it (swallow), given the classified key, whether
-// this is the key-down edge, and whether the device is connected. While
-// connected we swallow both edges of a handled key (so no app sees a half event)
-// but act only on the down edge; an unhandled key or a disconnected device
+// event so other apps never see it (swallow), given the classified key, its
+// key state, whether the event is an auto-repeat, and whether the device is
+// connected. While connected we swallow every event of a handled key (so no
+// app sees a half event) but act only on the press itself: a repeat is the
+// same press still held, and acting on it would toggle play/pause, or skip a
+// track, once more per repeat. An unhandled key or a disconnected device
 // passes through untouched.
-func decide(k Key, down, connected bool) (act, swallow bool) {
+func decide(k Key, keyState int, repeat, connected bool) (act, swallow bool) {
 	if k == KeyNone || !connected {
 		return false, false
 	}
-	return down, true
+	return keyState == nxKeyDown && !repeat, true
 }

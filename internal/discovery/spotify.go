@@ -33,7 +33,19 @@ type SpotifyEndpoint struct {
 	Name string // the instance label, e.g. "Living"
 	Host string // SRV target (.local host)
 	Port int    // SRV port: per engine (the new one answers on 9095, the legacy one on 9096)
-	IP   net.IP // the host's first IPv4 A record, when one arrived
+	// IP is the address to GET: the host's A record to dial (see dialable),
+	// or — out of matchSpotify — the one that is the device's. nil when no A
+	// record arrived.
+	IP net.IP
+	// Matched says the endpoint was placed at the caller's host, by address or
+	// by name (matchSpotify). False for the sole advertiser FindSpotifyZC
+	// falls back to: that one may be someone else's speaker, whether or not it
+	// advertised an address, so what identifies the box (its device ID) must
+	// not be taken from it.
+	Matched bool
+	// addrs are all the host's LAN A records: a box on Ethernet and Wi-Fi at
+	// once advertises both addresses, and the device may be known by either.
+	addrs []net.IP
 }
 
 // Addr is the host:port to GET: the IP when known, else the .local host.
@@ -45,48 +57,32 @@ func (e SpotifyEndpoint) Addr() string {
 	return net.JoinHostPort(h, strconv.Itoa(e.Port))
 }
 
-// spotifyEndpoints assembles the endpoints in a batch of records: PTRs for the
-// service name instances, SRVs give host+port, As give the host's address.
-func spotifyEndpoints(recs []rr) []SpotifyEndpoint {
-	insts := map[string]string{} // canonical instance -> advertised spelling
-	srv := map[string]rr{}
-	a := map[string]net.IP{}
-	for _, r := range recs {
-		switch r.typ {
-		case typePTR:
-			if strings.EqualFold(strings.TrimSuffix(r.name, "."), spotifyService) && r.target != "" {
-				if _, seen := insts[dnsKey(r.target)]; !seen {
-					insts[dnsKey(r.target)] = r.target
-				}
-			}
-		case typeSRV:
-			// The target becomes the host of the getInfo GET when no A
-			// record placed it (Addr). ProbeSpotifyZC assembles that URL, so
-			// URL syntax in a spoofed target ('/', '?', '#', '@') fails the
-			// request rather than choosing what is fetched — and a target
-			// that is merely not ASCII (a room renamed "Baño") still works.
-			if r.target != "" && r.port != 0 {
-				srv[dnsKey(r.name)] = r
-			}
-		case typeA:
-			if ip := r.ip.To4(); ip != nil {
-				// The first address stands, except that a private one replaces a
-				// link-local one: the box advertises both, and this must land
-				// on the address FindLP10 dials (see dialable).
-				old, seen := a[dnsKey(r.name)]
-				if !seen || old.IsLinkLocalUnicast() && ip.IsPrivate() {
-					a[dnsKey(r.name)] = ip
-				}
-			}
-		}
-	}
+// endpoints assembles the Spotify endpoints collected so far: PTRs for the
+// service name the instances, SRVs give host+port, As give the host's
+// addresses — LAN ones only, as for the LP10 itself (lanScoped): a spoofed
+// advertiser must not point the getInfo GET at a third party. A host whose
+// every address is off the LAN is no endpoint at all, not by its name either.
+func (c *collector) endpoints() []SpotifyEndpoint {
 	var out []SpotifyEndpoint
-	for key, inst := range insts {
-		s, ok := srv[key]
-		if !ok {
+	for key, inst := range c.instances {
+		// The target becomes the host of the getInfo GET when no A record
+		// placed it (Addr). ProbeSpotifyZC assembles that URL, so URL syntax
+		// in a spoofed target ('/', '?', '#', '@') fails the request rather
+		// than choosing what is fetched — and a target that is merely not
+		// ASCII (a room renamed "Baño") still works.
+		s, ok := c.srv[key]
+		if !ok || s.port == 0 {
 			continue
 		}
-		out = append(out, SpotifyEndpoint{Name: instanceLabel(inst, spotifyService), Host: s.target, Port: int(s.port), IP: a[dnsKey(s.target)]})
+		e := SpotifyEndpoint{Name: instanceLabel(inst, c.service), Host: s.host, Port: int(s.port)}
+		if ips := c.a[dnsKey(s.host)]; len(ips) > 0 {
+			e.addrs = slices.DeleteFunc(slices.Clone(ips), func(ip net.IP) bool { return !lanScoped(ip) })
+			// the address FindLP10 dials, so the endpoint matches the dialled device
+			if e.IP = dialable(e.addrs); e.IP == nil {
+				continue
+			}
+		}
+		out = append(out, e)
 	}
 	slices.SortFunc(out, func(x, y SpotifyEndpoint) int {
 		return cmp.Or(strings.Compare(x.Name, y.Name), strings.Compare(x.Host, y.Host))
@@ -98,18 +94,27 @@ func spotifyEndpoints(recs []rr) []SpotifyEndpoint {
 // record when the caller resolved host to ip — the address is the stronger
 // identity, so it is tried across every endpoint before any name is, and a
 // spoofed advertiser borrowing the device's host name cannot outrank the real
-// one's address — else by SRV host name.
+// one's address — else by SRV host name. Any of an endpoint's addresses
+// matches, and the endpoint comes back with that one as its IP, so the GET
+// goes to the address the caller already talks to. A host that is an IP
+// literal names no SRV host: only a spoofer's target would spell it
+// ("192.168.1.34" as four labels), so it is never matched by name.
 func matchSpotify(eps []SpotifyEndpoint, host string, ip net.IP) (SpotifyEndpoint, bool) {
 	if len(ip) > 0 {
 		for _, e := range eps {
-			if e.IP.Equal(ip) {
+			if e.IP.Equal(ip) || slices.ContainsFunc(e.addrs, ip.Equal) {
+				e.IP, e.Matched = ip, true
 				return e, true
 			}
 		}
 	}
 	want := strings.ToLower(strings.TrimSuffix(host, "."))
+	if net.ParseIP(want) != nil {
+		return SpotifyEndpoint{}, false
+	}
 	for _, e := range eps {
 		if hostMatches(e.Host, want) {
+			e.Matched = true
 			return e, true
 		}
 	}
@@ -154,20 +159,21 @@ func placeable(e SpotifyEndpoint, host string, ip net.IP) bool {
 // FindSpotifyZC queries mDNS for the Spotify Connect service on every interface
 // (like FindLP10) and returns the endpoint belonging to host — matched by the
 // address host resolves to, or by name — waiting up to timeout for a match and
-// falling back to a sole advertiser. ip may be nil when the caller could not
-// resolve the host. ctx (the runtime's) ends the window early on shutdown.
+// falling back to a sole advertiser; the endpoint's Matched tells the two
+// apart. ip may be nil when the caller could not resolve the host. ctx (the
+// runtime's) ends the window early on shutdown.
 func FindSpotifyZC(ctx context.Context, host string, ip net.IP, timeout time.Duration) (SpotifyEndpoint, bool) {
-	var recs []rr
+	col := newServiceCollector(spotifyService)
 	var early SpotifyEndpoint
 	out := query(ctx, mdnsAddr, buildQuery(spotifyService), timeout, true, func(r reply) bool {
 		rs, ok := parsePacket(r.data)
 		if !ok {
 			return false
 		}
-		recs = append(recs, rs...)
+		col.add(rs)
 		// Early exit only on a positive match; a sole advertiser is accepted
 		// at the timeout, once nothing else has had its say.
-		if e, ok := matchSpotify(spotifyEndpoints(recs), host, ip); ok {
+		if e, ok := matchSpotify(col.endpoints(), host, ip); ok {
 			early = e
 			return true
 		}
@@ -177,7 +183,7 @@ func FindSpotifyZC(ctx context.Context, host string, ip net.IP, timeout time.Dur
 	case queryStopped:
 		return early, true
 	case queryTimedOut:
-		return pickSpotify(spotifyEndpoints(recs), host, ip)
+		return pickSpotify(col.endpoints(), host, ip)
 	}
 	return SpotifyEndpoint{}, false
 }

@@ -2,8 +2,10 @@ package discovery
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -145,5 +147,106 @@ func TestPickLSSDP(t *testing.T) {
 	}
 	if d, ok := pickLSSDP([]LSSDPInfo{room, b}, "LP10 · Living"); !ok || d.Name != "Living" {
 		t.Errorf("a label carrying the name picks that name: %+v", d)
+	}
+}
+
+// One lost datagram is not a dead box: the probe sends its M-SEARCH again
+// inside the budget. The responder here drops the first one, as Wi-Fi does;
+// a single-shot probe read that as "no answer", and `lp10 sweep` then had no
+// build to ask the vendor about.
+func TestProbeLSSDPSendsAgainAfterALoss(t *testing.T) {
+	c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Skip("no loopback UDP:", err)
+	}
+	defer c.Close()
+	var seen atomic.Int32
+	go func() {
+		buf := make([]byte, 1024)
+		for {
+			_, from, err := c.ReadFromUDP(buf)
+			if err != nil {
+				return
+			}
+			if seen.Add(1) > 1 {
+				c.WriteToUDP([]byte(liveReply), from)
+			}
+		}
+	}()
+	start := time.Now()
+	info, ok := ProbeLSSDP(context.Background(), c.LocalAddr().String(), 3*time.Second)
+	if !ok || info.FW != "AR241CE_8530.23.2" {
+		t.Fatalf("probe after one lost datagram = %+v ok=%v (%d datagrams seen)", info, ok, seen.Load())
+	}
+	if n := seen.Load(); n != 2 {
+		t.Errorf("%d datagrams sent, want 2: the answer to the second ends the probe", n)
+	}
+	if el := time.Since(start); el < 900*time.Millisecond || el > 2500*time.Millisecond {
+		t.Errorf("answered after %v: the second send belongs a third of the way into the 3 s budget", el)
+	}
+	// a box that never answers gets lssdpSends datagrams, and the budget still holds
+	seen.Store(-100)
+	start = time.Now()
+	if _, ok := ProbeLSSDP(context.Background(), c.LocalAddr().String(), 300*time.Millisecond); ok {
+		t.Error("a silent box answered")
+	}
+	if el := time.Since(start); el > 2*time.Second {
+		t.Errorf("a silent probe took %v of a 300 ms budget", el)
+	}
+	// the last one may still be on its way to the responder's read
+	for wait := time.Now().Add(2 * time.Second); seen.Load()+100 < lssdpSends && time.Now().Before(wait); {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if n := seen.Load() + 100; n != lssdpSends {
+		t.Errorf("a silent box got %d datagrams, want %d", n, lssdpSends)
+	}
+}
+
+// The fallback's window, reply by reply, with no socket: FindLP10LSSDP itself
+// multicasts out of the real interfaces (never loopback), so what it does with
+// an answer is checked here. Only an LP10 answering from a LAN address is
+// kept; only the one carrying the hint as its name ends the window early; and
+// a flood of responders stops being kept at the bound.
+func TestLSSDPWindow(t *testing.T) {
+	answer := func(name, model string) []byte {
+		return []byte("HTTP/1.1 200 OK\r\nDeviceName:" + name + "\r\nCAST_MODEL:" + model + "\r\nFWVERSION:AR241CP_8747.29.2\r\n\r\n")
+	}
+	lan := func(d byte) net.IP { return net.IPv4(192, 168, 1, d).To4() }
+	w := lssdpWindow{hint: "Living Room"}
+	for _, r := range []reply{
+		{from: lan(2), data: []byte("NOTIFY * HTTP/1.1\r\nNT:upnp:rootdevice\r\n")}, // not an answer
+		{from: lan(3), data: answer("Living Room", "A50")},                          // the name, on an amp
+		{from: net.IPv4(203, 0, 113, 9).To4(), data: answer("Living Room", "LP10")}, // off the LAN
+		{from: net.IPv4(127, 0, 0, 1).To4(), data: answer("Living Room", "LP10")},   // this machine
+		{data: answer("Living Room", "LP10")},                                       // no source at all
+		{from: lan(4), data: answer("Living", "LP10")},                              // an LP10, a partial match
+		{from: net.IPv4(169, 254, 7, 7).To4(), data: answer("Den", "lp10")},         // direct-cabled
+	} {
+		if d, stop := w.reply(r); stop {
+			t.Fatalf("the window ended early on %+v (from %v)", d, r.from)
+		}
+	}
+	if len(w.found) != 2 || w.found[0].Name != "Living" || !w.found[0].IP.Equal(lan(4)) || w.found[1].Name != "Den" {
+		t.Fatalf("kept %+v, want the two LP10s on the LAN", w.found)
+	}
+	// at the timeout the best of what was kept is the pick
+	if d, ok := pickLSSDP(w.found, w.hint); !ok || d.Name != "Living" || d.Addr() != "192.168.1.4" {
+		t.Errorf("timeout pick = %+v %v, want Living at 192.168.1.4", d, ok)
+	}
+	// the named one ends the window, with its source as the address
+	d, stop := w.reply(reply{from: lan(5), data: answer("living room", "LP10")})
+	if !stop || d.Name != "living room" || d.Model != "LP10" || d.Addr() != "192.168.1.5" {
+		t.Errorf("the hinted LP10 = %+v stop=%v, want an early exit at 192.168.1.5", d, stop)
+	}
+	// unhinted, nothing ends the window: the first LP10 is taken at the timeout
+	w = lssdpWindow{}
+	if _, stop := w.reply(reply{from: lan(4), data: answer("Living", "LP10")}); stop || len(w.found) != 1 {
+		t.Errorf("an unhinted window: stop=%v, kept %+v", stop, w.found)
+	}
+	for i := range 3 * maxCollected {
+		w.reply(reply{from: net.IPv4(10, 0, byte(i>>8), byte(i)).To4(), data: answer(fmt.Sprintf("flood%d", i), "LP10")})
+	}
+	if len(w.found) != maxCollected || w.found[0].Name != "Living" {
+		t.Errorf("a flood kept %d responders (bound %d), first %q", len(w.found), maxCollected, w.found[0].Name)
 	}
 }

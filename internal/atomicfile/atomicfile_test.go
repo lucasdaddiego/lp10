@@ -71,3 +71,50 @@ func TestWriteConcurrentWritersLeaveOneWholePayload(t *testing.T) {
 	}
 	assertNoTemps(t, path)
 }
+
+// Every file is private to the user, a replaced one included: the state dir
+// holds the Spotify login, and a target that was readable by all must not
+// stay so.
+func TestWriteMakesTheFilePrivate(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "login.json")
+	if err := os.WriteFile(path, []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, data := range []string{"first", "second"} {
+		if err := Write(path, []byte(data)); err != nil {
+			t.Fatalf("Write: %v", err)
+		}
+		if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != 0o600 {
+			t.Errorf("after %q: %v %v, want mode 0600", data, fi, err)
+		}
+	}
+}
+
+// A write that fails says so, leaves what was there untouched and removes its
+// temporary file: with no directory to write in, and with a target the rename
+// cannot replace (a directory that is not empty).
+func TestWriteFailureLeavesTheTargetAndNoTemp(t *testing.T) {
+	dir := t.TempDir()
+	if err := Write(filepath.Join(dir, "missing", "x.json"), []byte("data")); err == nil {
+		t.Error("Write into a missing directory reported no error")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "missing")); err == nil {
+		t.Error("Write created the missing directory")
+	}
+
+	target := filepath.Join(dir, "taken")
+	kept := filepath.Join(target, "kept.txt")
+	if err := os.Mkdir(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(kept, []byte("kept"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Write(target, []byte("data")); err == nil {
+		t.Error("Write over a directory reported no error")
+	}
+	if b, err := os.ReadFile(kept); err != nil || string(b) != "kept" {
+		t.Errorf("the target was touched: %q, %v", b, err)
+	}
+	assertNoTemps(t, target)
+}

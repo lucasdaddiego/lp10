@@ -3,6 +3,7 @@
 package config
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -66,6 +67,13 @@ type Config struct {
 	Discovered bool   // set at runtime when discovery resolved the host
 	Theme      string // auto|light|dark — auto follows the terminal's reported background
 	Warn       string
+	// Rediscover runs the startup search again and returns the address the
+	// device answers at now. main sets it when discovery is allowed; nil
+	// (discover=false, a pinned LP10_HOST) means the host never changes during
+	// a run. The tunnel worker calls it after repeated failed dials: a box
+	// that came back from a power cut with a new DHCP lease is not at Host
+	// any more.
+	Rediscover func(ctx context.Context) (host string, ok bool)
 }
 
 // themes is the set of accepted theme values.
@@ -73,14 +81,17 @@ var themes = map[string]bool{"auto": true, "light": true, "dark": true}
 
 const defTheme = "auto"
 
-// Load reads ~/.config/lp10/config.toml (honoring XDG_CONFIG_HOME), applies
+// Load reads ~/.config/lp10/config.toml (honoring an absolute XDG_CONFIG_HOME), applies
 // strict per-field typing, clamps vol_step, and lets LP10_HOST override the
 // host for a single run.
 func Load() Config {
 	cfg := Config{Host: defHost, Name: DefaultName, VolStep: defVolStep, Discover: true, Theme: defTheme}
 
+	// An absolute XDG_CONFIG_HOME, as the spec asks and as StateDir reads
+	// XDG_STATE_HOME: a relative one is ignored.
 	base := os.Getenv("XDG_CONFIG_HOME")
-	if base == "" {
+	if !filepath.IsAbs(base) {
+		base = ""
 		if h := homeDir(); h != "" {
 			base = filepath.Join(h, ".config")
 		}

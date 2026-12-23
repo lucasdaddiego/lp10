@@ -4,6 +4,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -70,7 +71,9 @@ func TestConfigDefaultsWhenNoFile(t *testing.T) {
 	writeConfig(t, "")
 	cfg := Load()
 	want := Config{Host: "lp10.local", StateKey: "lp10.local", Name: DefaultName, VolStep: 2, Discover: true, Theme: "auto"}
-	if cfg != want {
+	// DeepEqual: Rediscover is a func, so a Config has no ==. Load leaves it
+	// nil (main sets it), and two nil funcs are deeply equal.
+	if !reflect.DeepEqual(cfg, want) {
 		t.Errorf("defaults = %+v, want %+v", cfg, want)
 	}
 }
@@ -96,6 +99,21 @@ func TestConfigReadFromHome(t *testing.T) {
 	writeConfigUnder(t, filepath.Join(home, ".config"), "name = \"Den\"\n")
 	if cfg := Load(); cfg.Name != "Den" || cfg.Warn != "" {
 		t.Errorf("~/.config/lp10/config.toml not read: %+v", cfg)
+	}
+}
+
+// A relative XDG_CONFIG_HOME is ignored, as the spec asks: it would name a
+// different file in every directory lp10 is started from.
+func TestRelativeXDGConfigHomeIsIgnored(t *testing.T) {
+	home, cwd := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("LP10_HOST", "")
+	t.Chdir(cwd)
+	t.Setenv("XDG_CONFIG_HOME", "conf")
+	writeConfigUnder(t, filepath.Join(cwd, "conf"), "name = \"Cwd\"\n")
+	writeConfigUnder(t, filepath.Join(home, ".config"), "name = \"Den\"\n")
+	if cfg := Load(); cfg.Name != "Den" || cfg.Warn != "" {
+		t.Errorf("a relative XDG_CONFIG_HOME was read: %+v, want the file under the home", cfg)
 	}
 }
 
@@ -246,6 +264,7 @@ func TestStatePathsKeyOnConfiguredHost(t *testing.T) {
 	if !strings.HasSuffix(SnapshotPath(Config{Host: "box"}), "snapshot-box.json") {
 		t.Error("without a StateKey the host keys the files")
 	}
+	writeConfig(t, "") // Load must not read the config of whoever runs the suite
 	t.Setenv(HostEnv, "10.0.0.5")
 	if got := Load(); got.StateKey != "10.0.0.5" || got.Host != "10.0.0.5" {
 		t.Errorf("Load: StateKey %q Host %q, want the LP10_HOST value for both", got.StateKey, got.Host)
@@ -290,7 +309,7 @@ func TestRetiredKeysComplainAndChangeNothing(t *testing.T) {
 		t.Errorf("warn = %q, want %q", cfg.Warn, want)
 	}
 	cfg.Warn = ""
-	if want := (Config{Host: defHost, StateKey: defHost, Name: "Den", VolStep: defVolStep, Discover: true, Theme: defTheme}); cfg != want {
+	if want := (Config{Host: defHost, StateKey: defHost, Name: "Den", VolStep: defVolStep, Discover: true, Theme: defTheme}); !reflect.DeepEqual(cfg, want) {
 		t.Errorf("a retired key changed the config: %+v, want %+v", cfg, want)
 	}
 }

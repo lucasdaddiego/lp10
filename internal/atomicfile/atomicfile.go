@@ -1,8 +1,9 @@
 // Package atomicfile writes small files via a unique temporary sibling and an
 // atomic rename, so a reader never observes a half-written file and concurrent
 // writers cannot truncate or rename one another's temporary file. Shared by
-// config (the premute/snapshot state) and artwork (the cover cache); both treat
-// persistence as best-effort and ignore the error.
+// config (the snapshot and the migrated state files), sweep (the baseline) and
+// spotify (the login). The first-paint snapshot is best-effort and ignores the
+// error; the sweep and the login report a save that failed.
 package atomicfile
 
 import (

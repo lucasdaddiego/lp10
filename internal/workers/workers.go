@@ -5,6 +5,7 @@
 package workers
 
 import (
+	"context"
 	"fmt"
 	"time"
 
@@ -38,6 +39,22 @@ func fence(st *protocol.State, control *runControl, name string, fn func()) {
 		}
 	}()
 	fn()
+}
+
+// stopContext is ctx, ended by stop as well. Runtime.Close sets stop first and
+// cancels ctx only once its drain window is over, so what must not hold a quit
+// with nothing to drain — a dial, a search for the box — runs under this.
+// cancel releases the watcher: call it when the work is done.
+func stopContext(ctx context.Context, control *runControl) (context.Context, context.CancelFunc) {
+	sctx, cancel := context.WithCancel(ctx)
+	go func() {
+		select {
+		case <-control.stop.Done():
+			cancel()
+		case <-sctx.Done():
+		}
+	}()
+	return sctx, cancel
 }
 
 // waitBackoff sleeps the current backoff (interruptible by Stop) and returns the

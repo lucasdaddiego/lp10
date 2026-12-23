@@ -534,7 +534,7 @@ applied value back.
 - **Pushes to every TCP client:** on a track change `TIT:<title>;ART:<artist>;ALB:<album>;` in **plain UTF-8** (not
   the hex the UART doc describes); on resume `PLA:1;VND:spotify;`; on pause `PLA:0;`; after `NXT;` an echo `RAW:NEXT;`
   (new in MCU 29: `RAW:NEXT;` / `RAW:PREV;`); and `VOL:n;` when the Spotify app changes the volume (steps of 4 while the
-  slider is dragged). Whether the knob, the remote or a mute push a frame was not checked. No `ELP` (the doc: "not
+  slider is dragged). Whether the touch buttons, the remote or a mute push a frame was not checked. No `ELP` (the doc: "not
   work when sent in TCP"), so no position or duration — 25 s of passive listening while a track played produced no
   frame.
 - **Actions:** `POP;` toggles play/pause (the reply is the `PLA` push) · `NXT;` skips (then `TIT`/`ART`/`ALB`) ·
@@ -542,7 +542,7 @@ applied value back.
   MCU mute — and `MUT:0;` puts it back.
 - **The `VOL` path.** A tunnel `VOL:n;` goes through the MCU: `[LS->MCU] MB# 112 VOL:43;` → the MCU applies it →
   `[MCU->LS] MB# 64 SET 43` → `IncomingHouseKeeping() Received new volume 43` → Spotify is told (`OnVolumeChangeEvent`,
-  its slider follows) → `SourceSwitch: processVolumeChange() Applied volume: 43`. The knob and the remote take the
+  its slider follows) → `SourceSwitch: processVolumeChange() Applied volume: 43`. The touch buttons and the remote take the
   same MCU path. The Spotify app's own volume does not reach the audible stage on 8747 (§8.1).
 - **8747's `tcptunnelling`** (bundle diff): up to two TCP listener slots, each port set by a `TUNNEL_START` message;
   payloads are no longer logged (`TCP -> MCU from <ip>:<port> (listen 2018), N bytes`).
@@ -915,7 +915,7 @@ own factory pair is also `0/1`. The phone is only a remote — the **speaker** a
   (recounted 2026-10-03 by event order; the first count, 340, looked only 30–40 lines ahead), and
   `UpdateAppVolume` ran 58 times with **0** amixer failures; on 8747 every app-originated change fails (13
   `UpdateAppVolume`, 16 amixer failures including `lp10`'s test sets) and none is applied — the only applied ones were
-  `lp10`'s tunnel `VOL:` sets. The knob, the remote and a tunnel `VOL:` take the MCU path (§6.3) and still work. The
+  `lp10`'s tunnel `VOL:` sets. The touch buttons, the remote and a tunnel `VOL:` take the MCU path (§6.3) and still work. The
   HiFi engine on 8747 is untested (it never ran); `UpdateAppVolume` lives in sourceswitch, shared by both engines, so
   the same failure is likely but not established. **Workaround while `lp10` runs (2026-10-01):** its volume bridge
   re-sends as `VOL:n;` the first status reading of each connection and any later device-reported level it did not set.
@@ -1339,7 +1339,7 @@ fw/version).
   only pops for the physical buttons/remote**, and lp10's plain volume write (ssh era) was audible (SoC/DSP)
   but left the remote/panel on a separate, stale value (§6). A tunnel `VOL:n;` goes through the MCU instead (§6.3).
 - **The Spotify app's volume is inaudible on 8747** — it reaches the MCU register and the app's slider but not the
-  softvol (§8.1). The knob, the remote and a tunnel `VOL:` work; `lp10`'s volume bridge covers the app while it runs.
+  softvol (§8.1). The touch buttons, the remote and a tunnel `VOL:` work; `lp10`'s volume bridge covers the app while it runs.
 - **A `:2018` connection can be accepted and never served** (2026-10-01): no reply for 27 s, while the next connection
   answered at once. Treat a silent connection as dead and reconnect; never open a burst of connections (§6.3).
 - **eth0 lease is dynamic** — discover via mDNS (`<device>.local`, or the `_spotify-connect._tcp` instance named after the
@@ -1725,7 +1725,7 @@ bridge re-sending the Spotify app's levels.
 
 - **The app's volume is inaudible.** The app's level reaches the MCU register and the slider, but `UpdateAppVolume`'s
   amixer call fails and no `processVolumeChange()` follows: 0 amixer failures in 58 `UpdateAppVolume` runs on 8530,
-  every app-originated change failed on 8747. The knob, the remote and a tunnel `VOL:` still work; `lp10`'s volume
+  every app-originated change failed on 8747. The touch buttons, the remote and a tunnel `VOL:` still work; `lp10`'s volume
   bridge re-sends the app's level within ≈0.1–0.2 s while it runs. Chain and counts: §8.1.
 - **The engines.** Pro ran the whole span (09-13 → 10-01) with no crash line; HiFi ran twice for ≈1 s on 8530 (the
   trigger is not established) and never on 8747; the Pro engine played Ogg Vorbis 320 kbps, with no FLAC record in 17
@@ -1942,8 +1942,9 @@ sshx "sqlite3 /data/libre/env/env.db 'select key from ENV_systemENV order by key
 ## Appendix B — the `lp10` controller
 
 The companion TUI (`~/code/lp10`, Go) is what most of this doc's live state was read through — over ssh through 8530
-(the record loop of §6.2, retired), and since 2026-10-01, when 8747 removed ssh, over the LAN alone. Nothing logs in.
-It writes the box only an allowlist of tunnel commands and reads everything else without auth:
+(the record loop of §6.2, retired), and since 2026-10-01, when 8747 removed ssh, over the LAN alone. Nothing logs in
+to the box. It writes the box only an allowlist of tunnel commands and reads everything else without auth; its one
+login is the optional one to Spotify's Web API (item 7), which never reaches the box:
 
 1. **One `:2018` connection** (§6.3) carries the player and the equalizer. On connect it seeds the state with `STA;`,
    every EQ control, `PEQ;` and `VER;`, 150 ms apart; then it polls `STA;` every **2 s** (source, mute, volume and play
@@ -1966,11 +1967,11 @@ It writes the box only an allowlist of tunnel commands and reads everything else
    Spotify engine's ZeroConf `getInfo` (port from the `_spotify-connect._tcp` SRV record, §8.1) for "is the engine up,
    on which eSDK, signed in as whom" (when the engine names a user). The first probe of each always runs — the connect
    greeting (`connected · firmware AR241CP_8747.29.2 · MCU 29 · Spotify eSDK 3.216.31`) and the update check need it;
-   after that, while connected, they run only while the diagnostics show their answers (every 30 s), and while
+   after that, while connected, they run only while the system view shows their answers (every 30 s), and while
    disconnected every 5 s (LSSDP) and 10 s (ZeroConf), so the connecting screen can say whether the box is on the LAN.
-5. **`u` in the diagnostics** asks the vendor's manifest whether the LSSDP build is current — the one request that
-   leaves the LAN, and only on that keystroke; a verdict answers repeats for 30 min. Each request carries a fresh
-   synthetic `deviceId`, because the vendor stops offering to an id after five offers (§10.1).
+5. **`u` in the system view** asks the vendor's manifest whether the LSSDP build is current — a request to the vendor,
+   made only on that keystroke; a verdict answers repeats for 30 min. Each request carries a fresh synthetic
+   `deviceId`, because the vendor stops offering to an id after five offers (§10.1).
 6. **`lp10 sweep`** (2026-09-12; without ssh since 2026-10-01) automates §14.5's inventory, diffed against the previous
    run's baseline in the state dir: a TCP connect scan of every port — 768 connects in flight with a 400 ms timeout,
    ≈25–35 s, because a closed port on 8747 refuses only after ≈1 s; at that rate the box drops a SYN to an open port now
@@ -1981,16 +1982,31 @@ It writes the box only an allowlist of tunnel commands and reads everything else
    action), the UPnP description, LSSDP, ZeroConf, the CDN app index (`rakoit_app` version and md5), the manifest's
    verdict and the newest bundle (size, date, etag). The syslog's reconnect counts and the box's own OTA verdict left
    with ssh; the web UI's log download is the manual substitute (§15).
+7. **Spotify's Web API — optional, and the only login** (2026-12-23). The tunnel sends no cover, position or length
+   and names a track only when it changes (§6.3), so with a login `lp10` asks Spotify for the rest: a search (ten
+   songs at most), the playback state — the device, the item, its position and its cover — every 10 s while the box
+   may be playing and every minute while paused, the queue, and the three commands the tunnel has no code for (play one
+   track, queue one, seek). Every command names the box's own Spotify device ID, read from the engine's ZeroConf
+   `getInfo` (§8.1), and a playback state is shown only when it names that ID — never another speaker of the account.
+   The login is OAuth's Authorization Code flow with PKCE under the user's own client ID, with no client secret: the
+   browser returns to a listener on `127.0.0.1` (port 8888, or a free one), or its last address is pasted into `lp10`.
+   The refresh token stays in the state dir (`spotify.json`, mode 0600); nothing of it is sent to the box.
 
 - **Discovery:** startup mDNS for the **`am=LP10`** advertisement resolves the current IP, with LSSDP as the fallback
   and the configured host after that — so a changed DHCP lease never needs a config edit.
-- **Views** (one at a time, `1`–`3` / `tab`): *player* (now-playing, transport, volume and mute; the title shows from
-  the next track change on — no cover art, no seek bar, no position), *equalizer* (the §6.3 controls), and
-  *diagnostics* (`i`) — the tunnel's audio read-out, the connection (tunnel, host, LSSDP, ZeroConf), the device
-  (firmware from LSSDP, MCU from `VER`, eSDK from ZeroConf, what moved since the last sweep, the vendor's verdict after
-  `u`) and the model's static hardware facts from this teardown. The ssh-era services view, logs view, night mode
-  (the AED DRC, switched with `amixer` over ssh) and bedtime are gone.
-- **No credentials:** the ssh password, the askpass and the Keychain lookup went with ssh.
+- **Views** (one at a time, `1`–`4` / `tab`): *playing* (now-playing, transport, volume and mute; from the tunnel
+  alone the title shows from the next track change on, with no cover, seek bar or position — with the Spotify login
+  of item 7 come the cover, a position bar that `←` / `→` move by 10 s, the title of a song joined midway and the next
+  songs), *search* (`2` or `/`: find a song on Spotify, play it on this box or queue it next), *sound* (`3` or `e`: the
+  §6.3 controls), and *system* (`4` or `i`) — the tunnel's audio read-out, the connection (tunnel, host, LSSDP,
+  ZeroConf), the device (firmware from LSSDP, MCU from `VER`, eSDK from ZeroConf, what moved since the last sweep, the
+  vendor's verdict after `u`) and the model's static hardware facts from this teardown. The ssh-era services view,
+  logs view, night mode (the AED DRC, switched with `amixer` over ssh) and bedtime are gone.
+- **No credentials for the box:** the ssh password, the askpass and the Keychain lookup went with ssh. The one secret
+  `lp10` holds is the optional Spotify refresh token (item 7).
+- **What leaves the LAN:** once logged in, the Spotify requests of item 7 (the accounts and API hosts, and each cover
+  from the https address the API names); `u` (one manifest request); `lp10 sweep` (the manifest, the vendor's app
+  index and one `HEAD` of the newest bundle). Nothing else.
 - **Source names:** the tunnel names the input in `STA` / `SRC` (`NET`, `BT`, `LINE-IN`, `USBPLAY`) and the service in
   `VND` (`spotify`). (The ssh-era MID-42 `Current Source` mapping — 1 AirPlay · 2 DLNA · 3 Bluetooth · 4 Spotify ·
   5 Line-In · 6 USB — was an app-side interpretation; only 4 was confirmed live.)

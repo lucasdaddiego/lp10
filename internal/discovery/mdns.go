@@ -38,17 +38,18 @@ type Device struct {
 	Model string // TXT am= value, e.g. "LP10"
 	MAC   string // before the first '@' in the instance, e.g. "AABBCCDDEEFF"
 	Host  string // SRV target (.local host), e.g. "Living.local"
-	IP    net.IP // first IPv4 A record, when one arrived
+	IP    net.IP // the IPv4 A record to dial (see dialable), when a LAN one arrived
 }
 
 // lanScoped reports whether discovery may hand ip out as a device's address:
-// a private (RFC 1918, ULA), link-local or loopback one. An mDNS A record and
-// an LSSDP reply's source are the responder's to choose — a rogue responder on
-// a shared LAN advertising am=LP10 with a public address would otherwise send
+// a private (RFC 1918, ULA) or link-local one. An mDNS A record and an LSSDP
+// reply's source are the responder's to choose — a rogue responder on a
+// shared LAN advertising am=LP10 with a public address would otherwise send
 // the TUI's :2018 dial, and `lp10 sweep`'s connect scan of every port, to a
-// third party. Loopback is in for the suite's fake boxes.
+// third party. Loopback is out for the same reason: it would turn that scan
+// on the user's own machine, and no box answers from there.
 func lanScoped(ip net.IP) bool {
-	return ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLoopback()
+	return ip.IsPrivate() || ip.IsLinkLocalUnicast()
 }
 
 // dialable picks the address to dial among a responder's A records: the first
@@ -202,20 +203,52 @@ func pickLP10(ds []Device, nameHint string) (Device, bool) {
 
 // ---- record collection ------------------------------------------------------
 
+// collector is what one query window has learnt about one service, record by
+// record: each reply updates it, and the finders read devices() or
+// endpoints() off it — nothing keeps the records themselves.
 type collector struct {
-	instances map[string]string            // canonical PTR target -> original spelling
-	srv       map[string]string            // canonical instance -> SRV target host
-	txt       map[string]map[string]string // canonical instance -> TXT key/value
-	a         map[string][]net.IP          // canonical host -> A records
+	service   string               // the service browsed: its PTRs name the instances
+	instances map[string]string    // canonical PTR target -> original spelling
+	srv       map[string]srvTarget // canonical instance -> SRV target
+	model     map[string]string    // canonical instance -> TXT am= value
+	a         map[string][]net.IP  // canonical host -> A records, in arrival order
 }
 
-func newCollector() *collector {
+// srvTarget is an SRV record's host and port.
+type srvTarget struct {
+	host string
+	port uint16
+}
+
+// One window keeps at most maxCollected instances, SRV targets, models and
+// hosts, and maxHostAddrs addresses of one host; what arrives past that is
+// dropped. Replies are unauthenticated LAN input and each one is followed by
+// a pass over everything kept: unbounded, a flood of answers made every reply
+// cost more than the last and grew the sweep's 6 s Spotify window to some
+// 230 MiB (measured in process, 2026-12-23). A LAN has a handful of speakers,
+// each with an address or two.
+const (
+	maxCollected = 256
+	maxHostAddrs = 8
+)
+
+// newCollector collects the RAOP service, the one FindLP10 browses.
+func newCollector() *collector { return newServiceCollector(service) }
+
+func newServiceCollector(svc string) *collector {
 	return &collector{
+		service:   svc,
 		instances: map[string]string{},
-		srv:       map[string]string{},
-		txt:       map[string]map[string]string{},
+		srv:       map[string]srvTarget{},
+		model:     map[string]string{},
 		a:         map[string][]net.IP{},
 	}
+}
+
+// room reports whether m may take key: it holds it already, or is not full.
+func room[V any](m map[string]V, key string) bool {
+	_, held := m[key]
+	return held || len(m) < maxCollected
 }
 
 // dnsKey canonicalizes a DNS name for joins. DNS names are case-insensitive,
@@ -247,31 +280,28 @@ func (c *collector) add(recs []rr) {
 	for _, r := range recs {
 		switch r.typ {
 		case typePTR:
-			if strings.EqualFold(strings.TrimSuffix(r.name, "."), service) && r.target != "" {
+			if strings.EqualFold(strings.TrimSuffix(r.name, "."), c.service) && r.target != "" {
 				key := dnsKey(r.target)
-				if _, exists := c.instances[key]; !exists {
+				if _, exists := c.instances[key]; !exists && room(c.instances, key) {
 					c.instances[key] = r.target
 				}
 			}
 		case typeSRV:
-			if r.target != "" {
-				c.srv[dnsKey(r.name)] = r.target
+			if key := dnsKey(r.name); r.target != "" && room(c.srv, key) {
+				c.srv[key] = srvTarget{r.target, r.port}
 			}
 		case typeTXT:
+			// am= (the model) is the one key read, so the one kept
 			key := dnsKey(r.name)
-			m := c.txt[key]
-			if m == nil {
-				m = map[string]string{}
-				c.txt[key] = m
-			}
 			for _, kv := range r.txt {
-				if k, v, ok := strings.Cut(kv, "="); ok {
-					m[strings.ToLower(k)] = v
+				if k, v, ok := strings.Cut(kv, "="); ok && strings.EqualFold(k, "am") && room(c.model, key) {
+					c.model[key] = v
 				}
 			}
 		case typeA:
-			if ip := r.ip.To4(); ip != nil {
-				key := dnsKey(r.name)
+			// each address once: the box answers every resend with the same ones
+			if ip, key := r.ip.To4(), dnsKey(r.name); ip != nil && room(c.a, key) &&
+				len(c.a[key]) < maxHostAddrs && !slices.ContainsFunc(c.a[key], ip.Equal) {
 				c.a[key] = append(c.a[key], ip)
 			}
 		}
@@ -284,14 +314,11 @@ func (c *collector) devices() []Device {
 		// "<MAC>@<name>", in the advertised case. The MAC is hex and never
 		// holds an '@', but the user-chosen name can ("Kids@Home"), so the
 		// split is at the first one.
-		mac, name, _ := strings.Cut(instanceLabel(inst, service), "@")
-		d := Device{Name: name, MAC: mac}
-		if m, ok := c.txt[key]; ok {
-			d.Model = m["am"]
-		}
-		if h, ok := c.srv[key]; ok {
-			d.Host = h
-			ips := c.a[dnsKey(h)]
+		mac, name, _ := strings.Cut(instanceLabel(inst, c.service), "@")
+		d := Device{Name: name, MAC: mac, Model: c.model[key]}
+		if s, ok := c.srv[key]; ok {
+			d.Host = s.host
+			ips := c.a[dnsKey(s.host)]
 			if ip := dialable(ips); ip != nil {
 				d.IP = ip
 			} else if len(ips) > 0 {

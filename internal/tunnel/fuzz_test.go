@@ -19,8 +19,9 @@ import (
 // unsafeRune reports a rune that must never reach the terminal from a device
 // string: a C0/C1 control, a bidi control, or any other control, format or
 // separator rune but the ASCII space. The ZWJ is the one format rune
-// protocol.Printable keeps (inside emoji sequences), and a clip may leave it
-// at an edge, which is invisible but harmless.
+// protocol.Printable keeps, and only between two kept runes (inside emoji
+// sequences): one the clip leaves at an edge is stripped by protocol.Bounded,
+// which checkText holds it to.
 func unsafeRune(r rune) bool {
 	if r == '\u200d' || r == ' ' {
 		return false
@@ -42,6 +43,9 @@ func checkText(t *testing.T, what, s string, bound int) {
 	if s != strings.TrimSpace(s) {
 		t.Fatalf("%s %+q is not trimmed", what, s)
 	}
+	if strings.HasPrefix(s, "\u200d") || strings.HasSuffix(s, "\u200d") {
+		t.Fatalf("%s %+q keeps a ZWJ at an edge", what, s)
+	}
 }
 
 func FuzzParseFrames(f *testing.F) {
@@ -60,6 +64,7 @@ func FuzzParseFrames(f *testing.F) {
 	f.Add("STA:N\x1bET,1,x,0;STA:,0,0,0,0,0,0,0;STA:" + strings.Repeat("A", 40) + ",0,1,0,0,0,0,1;")
 	f.Add("TIT: \u200d\U0001f468\u200d\U0001f469 ;VND:" + strings.Repeat("\u0301", 40) + ";")
 	f.Add("PEQ:0@ \u200dX,1@a@\u200db;SRC:LINE-IN:2;")
+	f.Add("TIT:Line1\r\n\tLine2\u00a0;ART:" + strings.Repeat("\u1100", 40) + ";VND:a\u200d;")
 	f.Fuzz(func(t *testing.T, buf string) {
 		out, rest := ParseFrames(buf)
 		if strings.Contains(rest, ";") {

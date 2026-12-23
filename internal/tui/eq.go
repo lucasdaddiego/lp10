@@ -343,6 +343,11 @@ func (m *model) eqSliderRow(specIdx int, vals map[string]int, focused bool, W in
 		}
 	}
 	track := ps.dmr.render(dashes(knobPos)) + knobPen.render("●") + ps.dmr.render(dashes(trackW-1-knobPos))
+	if !known {
+		// no knob until the device reports the value: one at the left end
+		// would read as the minimum, which nobody has read
+		track = ps.dmr.render(dashes(trackW))
+	}
 
 	// Value column: right-aligned within sliderValW cells.
 	valStr := "—"
@@ -366,8 +371,8 @@ func (m *model) eqSliderRow(specIdx int, vals map[string]int, focused bool, W in
 
 // renderEQ is the equalizer view: the nine controls as wide slider rows (as
 // many as the frame has room for, the focused one always among them), then a
-// note about the focused one. The equalizer rides the :2018 tunnel, apart from
-// the ssh player stream, so a dead tunnel makes this view alone read-only.
+// note about the focused one. The equalizer rides the :2018 tunnel like the
+// player, so a dead tunnel leaves it read-only, at the last known values.
 func (m *model) renderEQ(W int) []string {
 	t := m.sty.pens()
 	tail := []string{"", m.footer(eqHints, W)}
@@ -387,10 +392,14 @@ func (m *model) renderEQ(W int) []string {
 	if conn, _ := m.st.EQView(); !conn {
 		content = append(content, "", t.warn.render(Clip(GL["warn"]+" the :2018 control tunnel is down — values are the last known until it returns", W)))
 	}
+	// The note about the focused control, when the frame has a row for it: a
+	// head with its text cut away under it says nothing.
 	sp := m.eqSpec()
-	content = append(content, "", m.sectionHead(eqLabel[sp.Code], W), "")
-	for _, ln := range eqAbout[sp.Code] {
-		content = append(content, wrapped(t.dmr, ln, W)...)
+	if m.bodyRows()-len(tail)-len(content) >= 4 {
+		content = append(content, "", m.sectionHead(eqLabel[sp.Code], W), "")
+		for _, ln := range eqAbout[sp.Code] {
+			content = append(content, wrapped(t.dmr, ln, W)...)
+		}
 	}
 	return frameBody(content, tail, m.bodyRows(), false)
 }

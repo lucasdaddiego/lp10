@@ -221,6 +221,8 @@ func TestParseTextFrames(t *testing.T) {
 		{"VND:spot\x00ify;", Update{Code: VendorCode, Text: "spotify"}},
 		{"TIT:Live: At Wembley: 1986;", Update{Code: TitleCode, Text: "Live: At Wembley: 1986"}},
 		{"TIT:  padded  ;", Update{Code: TitleCode, Text: "padded"}},
+		{"ART:Daft\u00a0Punk;", Update{Code: ArtistCode, Text: "Daft Punk"}},
+		{"TIT:Line1\r\n  Line2\t;", Update{Code: TitleCode, Text: "Line1 Line2"}},
 		{"TIT:\x1b[31mRed\x07\u009b\u202e!;", Update{Code: TitleCode, Text: "[31mRed!"}},
 		{"ART:\u2066Isolated\u2069\u2028;", Update{Code: ArtistCode, Text: "Isolated"}},
 		{"ALB:29\r\n;", Update{Code: AlbumCode, Text: "29"}},
@@ -263,8 +265,8 @@ func TestParseTextBounds(t *testing.T) {
 }
 
 // A title holding a semicolon is cut there — the device's own framing, which
-// no reader can undo — and the remainder, with no known code in front, is
-// dropped without disturbing the frames after it.
+// no reader can undo — and a remainder with no known code in front is dropped
+// without disturbing the frames after it.
 func TestParseTitleWithSemicolon(t *testing.T) {
 	out, rest := ParseFrames("TIT:Part 1; Part 2;ART:X;ALB:Y;")
 	want := []Update{
@@ -274,6 +276,28 @@ func TestParseTitleWithSemicolon(t *testing.T) {
 	}
 	if !reflect.DeepEqual(out, want) || rest != "" {
 		t.Errorf("ParseFrames = %+v rest %q, want %+v", out, rest, want)
+	}
+}
+
+// A remainder that does start with a known code is a frame: the tunnel has no
+// framing to tell a title's "…;VOL:100" from the device's own VOL push, so
+// ParseFrames returns both, in order, whichever track field carries it. What
+// keeps the injected value from being acted on (the volume bridge would send
+// it to the box) is the reader's guard, workers.tunnelReader — this pins the
+// contract that guard exists for.
+func TestParseTitleRemainderWithAKnownCodeIsAFrame(t *testing.T) {
+	out, rest := ParseFrames("TIT:Song;VOL:100;")
+	want := []Update{{Code: TitleCode, Text: "Song"}, {Code: VolumeCode, Val: 100}}
+	if !reflect.DeepEqual(out, want) || rest != "" {
+		t.Errorf("ParseFrames = %+v rest %q, want %+v", out, rest, want)
+	}
+	out, _ = ParseFrames("ART:Band;PLA:0;ALB:Album;MXV:30;STA:BT,1,100,0,0,3,0,0,1,0;")
+	codes := make([]string, len(out))
+	for i, u := range out {
+		codes[i] = u.Code
+	}
+	if want := []string{ArtistCode, PlayCode, AlbumCode, "MXV", StatusCode}; !reflect.DeepEqual(codes, want) {
+		t.Errorf("codes = %q, want %q: every injected frame parses", codes, want)
 	}
 }
 

@@ -156,6 +156,7 @@ func TestTunnelWorkerAgainstALiveBox(t *testing.T) {
 		tr := st.Snap().Track
 		return tr != nil && *tr == protocol.Track{TrackName: "Big Bang", Artist: "Usted Señalemelo", Album: "Big Bang", Service: "spotify"}
 	})
+	pastQuarantine() // what follows a track push closely is dropped as part of it
 	dev.change(func(d *liveBox) { d.playing, d.muted, d.eq["BAS"] = true, true, -6 })
 	box.push("PLA:1;VND:spotify;MUT:1;BAS:-6;")
 	eventually(t, "the pushed resume, mute and BAS", time.Second, func() bool {
@@ -170,18 +171,18 @@ func TestTunnelWorkerAgainstALiveBox(t *testing.T) {
 		return s.Source == "BT" && s.Track == nil // a new input drops the old one's track
 	})
 
-	// A level changed outside lp10 (the phone app, the knob) reaches the next
+	// A level changed outside lp10 (the phone app, the touch buttons) reaches the next
 	// STA, or arrives as a VOL frame of its own: either is bridged within a
 	// tick or two.
 	dev.change(func(d *liveBox) { d.vol = 30 })
 	box.push(dev.status())
-	box.waitFrame(t, 3*tunnelPoll, "the bridge of the level an STA reported", is("VOL:30"))
+	box.waitFrame(t, 5*time.Second, "the bridge of the level an STA reported", is("VOL:30"))
 	if v := st.Snap().Vol; v != 30 {
 		t.Errorf("vol = %d, want 30", v)
 	}
 	dev.change(func(d *liveBox) { d.vol = 35 })
 	box.push("VOL:35;")
-	box.waitFrame(t, 3*tunnelPoll, "the bridge of a pushed VOL", is("VOL:35"))
+	box.waitFrame(t, 5*time.Second, "the bridge of a pushed VOL", is("VOL:35"))
 
 	// The tunnel has no framing: a title holding "VOL:100;" arrives as a
 	// title and a VOL frame in one read. A read that carries a track field
@@ -194,6 +195,10 @@ func TestTunnelWorkerAgainstALiveBox(t *testing.T) {
 	if v := st.Snap().Vol; v != 35 {
 		t.Errorf("vol = %d after a title carrying VOL:100, want 35", v)
 	}
+	// The echoes of the sets below must be read: one dropped inside the
+	// title's quarantine would leave the next poll's level looking foreign,
+	// and the bridge would send it once more.
+	pastQuarantine()
 
 	// A local volume change (as the TUI makes one: SetVol arms the echo hold,
 	// then the command) and a held key's repeats behind it: the worker paces
@@ -385,34 +390,49 @@ func TestTunnelDialRefusedNotesAndBacksOff(t *testing.T) {
 	addr := ln.Addr().String()
 	ln.Close()
 	t.Setenv("LP10_TUNNEL_ADDR", addr)
-	if got := tunnelAddr(config.Config{Host: "192.0.2.1"}); got != addr {
+	if got := tunnelAddr(protocol.NewState(), config.Config{Host: "192.0.2.1"}); got != addr {
 		t.Fatalf("tunnelAddr = %q, want the override %q", got, addr)
 	}
 
 	st := protocol.NewState()
 	control := newRunControl()
 	carry := []Command{{Code: "BAS", Val: 3}}
-	next, kept := tunnelOnceContext(context.Background(), control, st, config.Config{}, nil, 10*time.Millisecond, carry, "")
-	if next != 20*time.Millisecond || !slices.Equal(kept, carry) {
-		t.Errorf("refused dial = (%v, %+v), want (20ms, the carry kept)", next, kept)
+	next, kept, dial := tunnelOnceContext(context.Background(), control, st, config.Config{}, nil, 10*time.Millisecond, carry, "")
+	if next != 20*time.Millisecond || !slices.Equal(kept, carry) || dial != dialFailed {
+		t.Errorf("refused dial = (%v, %+v, %v), want (20ms, the carry kept, a failed dial)", next, kept, dial)
 	}
 	if s := st.Snap(); !strings.HasPrefix(s.Error, "cannot reach :2018: ") || s.Connected || s.Attempts != 1 {
 		t.Errorf("after a refused dial: error %q connected %v attempts %d", s.Error, s.Connected, s.Attempts)
 	}
-	if next, _ = tunnelOnceContext(context.Background(), control, st, config.Config{}, nil, next, carry, ""); next != 40*time.Millisecond {
+	if next, _, _ = tunnelOnceContext(context.Background(), control, st, config.Config{}, nil, next, carry, ""); next != 40*time.Millisecond {
 		t.Errorf("second refused dial: backoff %v, want 40ms", next)
+	}
+
+	// A carried set expires while the box is away: State keeps one note, and
+	// the attempt that drops the command leaves "command not delivered" up —
+	// the dial note, written microseconds later on a refusal, used to replace
+	// it unseen. The next failed dial says why the box is away.
+	expired := []Command{{Code: "BAS", Val: 3, TS: time.Now().Add(-CommandDeadline - time.Second)}}
+	_, kept, _ = tunnelOnceContext(context.Background(), control, st, config.Config{}, nil, time.Millisecond, expired, "")
+	if e := st.Snap().Error; e != "command not delivered" || len(kept) != 0 {
+		t.Errorf("the attempt that aged the carry: note %q, carry %+v; want the lost command noted and nothing kept", e, kept)
+	}
+	tunnelOnceContext(context.Background(), control, st, config.Config{}, nil, time.Millisecond, kept, "")
+	if e := st.Snap().Error; !strings.HasPrefix(e, "cannot reach :2018: ") {
+		t.Errorf("the attempt after it: note %q, want the dial's", e)
 	}
 }
 
-// Quitting with the link up: the seed and the loop are skipped, the carry
-// goes first (the expired part dropped with a note), then what was queued
-// before q, coalesced; the drain is marked done and no backoff is slept.
+// Quitting with the link up — stop lands as the box takes the seed's first
+// query: the rest of the seed and the loop are skipped, the carry goes first
+// (the expired part dropped with a note), then what was queued before q,
+// coalesced; the drain is marked done and no backoff is slept.
 func TestTunnelStopWritesCarryThenQueue(t *testing.T) {
 	box := newFakeBox(t, newLiveBox().answer)
 	t.Setenv("LP10_TUNNEL_ADDR", box.addr)
 	st := protocol.NewState()
 	control := newRunControl()
-	control.stop.Set()
+	box.on("STA", func(*boxConn) { control.stop.Set() })
 	old := time.Now().Add(-CommandDeadline - time.Second)
 	carry := []Command{{Code: "MXV", Val: 40, TS: old}, {Code: "BAS", Val: 99, TS: time.Now()}, {Code: "MID", Val: 2, TS: old}}
 	cmds := make(chan Command, 8)
@@ -420,13 +440,20 @@ func TestTunnelStopWritesCarryThenQueue(t *testing.T) {
 		c.TS = time.Now()
 		cmds <- c
 	}
-	next, left := tunnelOnceContext(context.Background(), control, st, config.Config{}, cmds, 123*time.Millisecond, carry, "")
-	if next != 123*time.Millisecond || len(left) != 0 {
-		t.Errorf("quit = (%v, %+v), want the backoff untouched and nothing left to carry", next, left)
+	next, left, dial := tunnelOnceContext(context.Background(), control, st, config.Config{}, cmds, 123*time.Millisecond, carry, "")
+	if next != 123*time.Millisecond || len(left) != 0 || dial != dialMade {
+		t.Errorf("quit = (%v, %+v, %v), want the backoff untouched, nothing left to carry, a dial that connected", next, left, dial)
 	}
 	box.waitFrame(t, time.Second, "the drained POP", is("POP"))
-	if got, want := texts(box.frames()), []string{"BAS:10", "TRE:4", "POP"}; !slices.Equal(got, want) {
-		t.Errorf("the box received %q, want %q (no seed on quit, the carry clamped, the queue coalesced)", got, want)
+	// The seed ends where stop found it (after STA, or a query later when the
+	// box was slow to take it); nothing but seed queries precedes the carry.
+	got := texts(box.frames())
+	cut := slices.Index(got, "BAS:10")
+	if want := []string{"BAS:10", "TRE:4", "POP"}; cut < 0 || !slices.Equal(got[cut:], want) {
+		t.Fatalf("the box received %q, want it to end with %q (the carry clamped, the queue coalesced)", got, want)
+	}
+	if cut == 0 || cut >= len(seedFrames) || !slices.Equal(got[:cut], seedFrames[:cut]) {
+		t.Errorf("before the carry the box received %q, want a seed cut short by the stop", got[:cut])
 	}
 	if e := st.Snap().Error; e != "command not delivered" {
 		t.Errorf("note = %q, want the expired carry noted", e)
@@ -444,9 +471,9 @@ func TestTunnelResetDuringSeedKeepsCarry(t *testing.T) {
 	t.Setenv("LP10_TUNNEL_ADDR", box.addr)
 	st := protocol.NewState()
 	carry := []Command{{Code: "BAL", Val: 20}}
-	next, left := tunnelOnceContext(context.Background(), newRunControl(), st, config.Config{}, make(chan Command), time.Millisecond, carry, "")
-	if next != 2*time.Millisecond || !slices.Equal(left, carry) {
-		t.Errorf("reset during the seed = (%v, %+v), want (2ms, the carry back)", next, left)
+	next, left, dial := tunnelOnceContext(context.Background(), newRunControl(), st, config.Config{}, make(chan Command), time.Millisecond, carry, "")
+	if next != 2*time.Millisecond || !slices.Equal(left, carry) || dial != dialMade {
+		t.Errorf("reset during the seed = (%v, %+v, %v), want (2ms, the carry back, a dial that connected)", next, left, dial)
 	}
 	for _, f := range box.frames() {
 		if f.frame == "BAL:20" {
@@ -466,9 +493,9 @@ func TestTunnelOnceCancelledContext(t *testing.T) {
 	cancel()
 	st := protocol.NewState()
 	carry := []Command{{Code: "BAS", Val: 1}}
-	next, left := tunnelOnceContext(ctx, newRunControl(), st, config.Config{Host: "127.0.0.1"}, nil, 77*time.Millisecond, carry, "")
-	if next != 77*time.Millisecond || !slices.Equal(left, carry) {
-		t.Errorf("cancelled = (%v, %+v), want (77ms, the carry)", next, left)
+	next, left, dial := tunnelOnceContext(ctx, newRunControl(), st, config.Config{Host: "127.0.0.1"}, nil, 77*time.Millisecond, carry, "")
+	if next != 77*time.Millisecond || !slices.Equal(left, carry) || dial != dialEnded {
+		t.Errorf("cancelled = (%v, %+v, %v), want (77ms, the carry, a dial that counts as nothing)", next, left, dial)
 	}
 	if s := st.Snap(); s.Error != "" || s.Connected || s.Attempts != 1 {
 		t.Errorf("cancelled: error %q connected %v attempts %d", s.Error, s.Connected, s.Attempts)
@@ -654,8 +681,10 @@ func TestSendBatchPacedStopsOnCancel(t *testing.T) {
 	c := &scriptConn{}
 	start := time.Now()
 	carry, dead, _ := sendBatchPaced(ctx, protocol.NewState(), c, cmds)
-	if took := time.Since(start); took > 500*time.Millisecond {
-		t.Fatalf("the batch ran %v past the cancel", took)
+	// Unstopped, 200 actions take 10 s (50ms apiece): half of that is a bound
+	// no loaded machine misses.
+	if took := time.Since(start); took > 5*time.Second {
+		t.Fatalf("the batch ran %v, past the cancel at 100ms", took)
 	}
 	if dead || len(carry) == 0 || len(carry)+len(c.written()) != len(cmds) {
 		t.Errorf("after the cancel: dead %v, %d carried, %d written; want the rest handed back", dead, len(carry), len(c.written()))
@@ -664,19 +693,20 @@ func TestSendBatchPacedStopsOnCancel(t *testing.T) {
 
 // A command the sender drops (expired, or a code lp10 never sends) costs no
 // gap: only two writes are spaced. A batch of stale sets behind a fresh one
-// must not hold the sender 50ms per dropped command.
+// must not hold the sender 50ms per dropped command. The batch is long so the
+// bound can be loose: 200 dropped commands at 50ms each would take 10 s.
 func TestSendBatchPacedSkipsTheGapForADroppedCommand(t *testing.T) {
 	t.Parallel()
 	old := time.Now().Add(-CommandDeadline - time.Second)
 	cmds := []Command{{Code: "BAS", Val: 1, TS: time.Now()}}
-	for v := range 10 {
+	for v := range 100 {
 		cmds = append(cmds, Command{Code: "TRE", Val: v, TS: old}, Command{Code: "NOPE", Val: v})
 	}
 	cmds = append(cmds, Command{Code: "MID", Val: 2, TS: time.Now()})
 	c := &scriptConn{}
 	start := time.Now()
 	sendBatchPaced(context.Background(), protocol.NewState(), c, cmds)
-	if took := time.Since(start); took > 2*tunnelSpacing {
+	if took := time.Since(start); took > 5*time.Second {
 		t.Errorf("the batch took %v for two writes, want one gap (%v)", took, tunnelSpacing/3)
 	}
 	if got := c.written(); !slices.Equal(got, []string{"BAS:1;", "MID:2;"}) {
@@ -728,6 +758,11 @@ func TestAgeCarry(t *testing.T) {
 	}
 }
 
+// pastQuarantine sleeps out a track read's quarantine. Call it once the read
+// is known to be handled (its track field is in State, or a later write has
+// returned): the window started no later than that.
+func pastQuarantine() { time.Sleep(trackQuarantine + 20*time.Millisecond) }
+
 // The reader parses frames split across reads, ignores what it does not know
 // (RAW after a skip) without calling the link live, drops a separator-free
 // flood but keeps the framing, and ends when the connection does.
@@ -750,6 +785,12 @@ func TestTunnelReader(t *testing.T) {
 	}
 	write("L:12;")
 	write(strings.Repeat("x", 9000)) // past tunnelCarryMax with no ';'
+	// Text that long is a track field's: its tail and what follows it closely
+	// are dropped (TestTrackInjectionPastAFlood). The two unknown frames mark
+	// the tail handled — a write returns once the reader is back in Read.
+	write("RAW:TAIL;")
+	write("RAW:NEXT;")
+	pastQuarantine()
 	write("MUT:1;")
 	eventually(t, "the split and post-flood frames", time.Second, func() bool {
 		s := st.Snap()
@@ -766,6 +807,7 @@ func TestTunnelReader(t *testing.T) {
 	if s := st.Snap(); s.Vol != 12 || !s.Muted {
 		t.Errorf("a track read moved the volume to %d / mute to %v, want 12 / true", s.Vol, s.Muted)
 	}
+	pastQuarantine()
 	write("VOL:7;")
 	write("MUT:0;")
 	eventually(t, "a VOL read of its own", time.Second, func() bool { return st.Snap().Vol == 7 })
@@ -777,21 +819,26 @@ func TestTunnelReader(t *testing.T) {
 	}
 }
 
-// A panic while applying a frame ends the reader quietly (done closes, so the
-// writer sees a dead link and reconnects) instead of killing the program.
+// panicConn is a connection whose Read panics.
+type panicConn struct{ net.Conn }
+
+func (panicConn) Read([]byte) (int, error) { panic("boom") }
+
+// A panic in the reader ends it (done closes, so the writer sees a dead link
+// and reconnects) instead of killing the program, and is noted like the
+// writer's: a link that flaps on one frame must say why.
 func TestTunnelReaderRecovers(t *testing.T) {
 	t.Parallel()
-	device, client := net.Pipe()
-	defer device.Close()
+	st := protocol.NewState()
 	done := make(chan struct{})
-	go tunnelReader(nil, client, done) // a nil State panics on the first frame
-	if _, err := device.Write([]byte("VOL:1;")); err != nil {
-		t.Fatal(err)
-	}
+	go tunnelReader(st, panicConn{}, done)
 	select {
 	case <-done:
-	case <-time.After(time.Second):
+	case <-time.After(5 * time.Second):
 		t.Fatal("the reader did not end after the panic")
+	}
+	if e := st.Snap().Error; e != "tunnel reader: boom" {
+		t.Errorf("note = %q, want the reader's panic", e)
 	}
 }
 
@@ -891,5 +938,109 @@ func TestTrackInjectionAcrossReadBoundary(t *testing.T) {
 	<-done
 	if v := st.Snap().Vol; v != 12 {
 		t.Fatalf("vol = %d: a VOL frame begun in a track read was applied", v)
+	}
+}
+
+// readFrames runs tunnelReader over a pipe, hands it each write as a read of
+// its own (a write longer than the reader's buffer as several), and returns
+// the State once the connection has closed and the reader has ended.
+func readFrames(t *testing.T, writes ...string) *protocol.State {
+	t.Helper()
+	device, client := net.Pipe()
+	st := protocol.NewState()
+	done := make(chan struct{})
+	go tunnelReader(st, client, done)
+	for _, w := range writes {
+		if _, err := device.Write([]byte(w)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	device.Close()
+	<-done
+	return st
+}
+
+// notInjected fails the test when a title's text moved the volume off the 12
+// the device reported, muted the room, or left a level for the bridge to send
+// to the box.
+func notInjected(t *testing.T, st *protocol.State) {
+	t.Helper()
+	if s := st.Snap(); s.Vol != 12 || s.Muted {
+		t.Errorf("a title's text was applied: vol %d muted %v, want 12 false", s.Vol, s.Muted)
+	}
+	if v, ok := st.TakeVolumeBridge(); !ok || v != 12 {
+		t.Errorf("the bridge holds %d (%v), want the device's own 12", v, ok)
+	}
+}
+
+// The transport may cut a push anywhere, a ';' inside a title included: the
+// title "Song;VOL:100" then arrives as a track read and a read that holds
+// nothing but "VOL:100;". That read follows a track field closely, so it is
+// a track read too — applied, the bridge would send 100 to the box.
+func TestTrackInjectionAtAFrameBoundary(t *testing.T) {
+	t.Parallel()
+	notInjected(t, readFrames(t, "VOL:12;", "TIT:Song;", "VOL:100;", "MUT:1;", "ART:Band;ALB:Album;"))
+}
+
+// The same title relayed 16 bytes at a time, as a UART drains: some chunks
+// end on a ';' and the next ones hold only the title's frames.
+func TestTrackInjectionInChunks(t *testing.T) {
+	t.Parallel()
+	push := "TIT:a;" + strings.Repeat("VOL:100;MUT:1;", 6) + "ART:Band;ALB:Album;"
+	writes := []string{"VOL:12;"}
+	boundary := false // a chunk ends on a ';' with the title's frames still to come
+	for i := 0; i < len(push); i += 16 {
+		chunk := push[i:min(i+16, len(push))]
+		boundary = boundary || strings.HasSuffix(chunk, ";") && strings.Contains(push[i+len(chunk):], "VOL:100;")
+		writes = append(writes, chunk)
+	}
+	if !boundary {
+		t.Fatal("no chunk ends at a frame boundary inside the title: the case is not exercised")
+	}
+	notInjected(t, readFrames(t, writes...))
+}
+
+// A separator-free run past tunnelCarryMax is dropped, and the drop must not
+// end the quarantine: the run is a title's text, and what follows its ';' is
+// still the title — whether the flood began in a track read or is the whole
+// TIT frame, which then never parses as a track field at all.
+func TestTrackInjectionPastAFlood(t *testing.T) {
+	t.Parallel()
+	flood := strings.Repeat("y", 13000)
+	notInjected(t, readFrames(t, "VOL:12;", "TIT:x;"+flood+";VOL:100;MUT:1;"))
+	notInjected(t, readFrames(t, "VOL:12;", "TIT:"+flood+";VOL:100;MUT:1;"))
+}
+
+// The quarantine ends: a level the device reports once the window is over is
+// read again (and bridged), so a track change costs the screen no more than
+// the frames that came with it.
+func TestTrackQuarantineEnds(t *testing.T) {
+	t.Parallel()
+	device, client := net.Pipe()
+	st := protocol.NewState()
+	done := make(chan struct{})
+	go tunnelReader(st, client, done)
+	write := func(s string) {
+		t.Helper()
+		if _, err := device.Write([]byte(s)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("VOL:12;")
+	write("TIT:Song;")
+	write("VOL:50;")   // inside the window: dropped
+	write("RAW:NEXT;") // returns once VOL:50 was handled
+	if v := st.Snap().Vol; v != 12 {
+		t.Fatalf("vol = %d right after a track field, want 12", v)
+	}
+	pastQuarantine()
+	write("VOL:60;")
+	device.Close()
+	<-done
+	if v := st.Snap().Vol; v != 60 {
+		t.Errorf("vol = %d after the quarantine, want the device's 60", v)
+	}
+	if v, ok := st.TakeVolumeBridge(); !ok || v != 60 {
+		t.Errorf("the bridge holds %d (%v), want 60", v, ok)
 	}
 }

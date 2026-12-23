@@ -272,6 +272,15 @@ func kittyTransmit(id, cols, rows int, payload []byte) string {
 	}
 }
 
+// KittyDelete is the escape that removes image id from the terminal and frees
+// its pixels (d=I: the data too, not only the placements). An image sent with
+// KittyImage otherwise stays in the terminal's store after the program has
+// gone, until the terminal evicts it. Like the transmit escape it is written
+// out-of-band, never inside rendered content.
+func KittyDelete(id int) string {
+	return fmt.Sprintf("\x1b_Ga=d,d=I,i=%d,q=2\x1b\\", id)
+}
+
 // kittyPlaceholders renders the rows×cols grid of placeholder cells. The image
 // id is carried in the foreground color; each cell appends its row then column
 // diacritic so the terminal knows which part of the image to draw. The id rides

@@ -519,6 +519,65 @@ func TestScanPortsAnswers(t *testing.T) {
 	}
 }
 
+// A host that answers nothing — every SYN dropped, as an absent box's are
+// once its ARP entry is cached, or an LP10_HOST that leads nowhere — is not a
+// box with no open ports. The live box drops the first SYN to a closed port
+// too, so timeouts alone prove nothing: without one accept or one reset the
+// scan is an error, claims nothing about the debug ports, and the baseline's
+// ports stay. One accept, or one reset, makes the same timeouts closed ports.
+func TestScanOfASilentHostIsNotAnInventory(t *testing.T) {
+	dropped := func() (net.Conn, error) { return nil, &net.OpError{Op: "dial", Net: "tcp", Err: timeoutErr{}} }
+	spec := scanSpec{lo: 1, hi: 6000, workers: 64, timeout: time.Second, budget: 10 * time.Second,
+		recheck: knownPorts, recheckTimeout: time.Second, recheckTries: 2}
+	spec.dial = fakeDial(func(context.Context, int) (net.Conn, error) { return dropped() })
+	open, debug, err := scanPorts(context.Background(), "192.0.2.13", spec)
+	if !errors.Is(err, errSilentHost) || len(open) != 0 || debug {
+		t.Fatalf("a silent host = %v, debug checked %v, %v; want errSilentHost and no claim", open, debug, err)
+	}
+	// in the report: a failed scan, nothing about ssh/telnet/adb; in the
+	// baseline: the last scan's ports, dated to it
+	prev := fullReport(time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC))
+	cur := fullReport(prev.At.Add(time.Hour))
+	cur.Ports = PortFacts{OK: err == nil, Open: open, DebugChecked: debug, Err: clip(err.Error())}
+	var out bytes.Buffer
+	Write(&out, cur, &prev, cur.At)
+	if !strings.Contains(out.String(), "  tcp            scan failed · no answer: not one port accepted or refused") ||
+		strings.Contains(out.String(), "nothing fixed open") || strings.Contains(out.String(), "ssh/telnet/adb") ||
+		!strings.Contains(out.String(), "  nothing changed\n") {
+		t.Errorf("the report of a silent host:\n%s", out.String())
+	}
+	if b := merge(&prev, cur); !slices.Equal(b.Ports.Open, livePorts) || !b.Carried["ports"].Equal(prev.At) {
+		t.Errorf("the baseline after a silent host = %+v, carried %v; want the last scan's ports", b.Ports, b.Carried)
+	}
+
+	// one reset among the timeouts: a host is there, and nothing is open on it
+	spec.dial = fakeDial(func(_ context.Context, port int) (net.Conn, error) {
+		if port == 4000 {
+			return nil, &net.OpError{Op: "dial", Net: "tcp", Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}
+		}
+		return dropped()
+	})
+	if open, debug, err := scanPorts(context.Background(), "192.0.2.13", spec); err != nil || len(open) != 0 || !debug {
+		t.Errorf("one reset among timeouts = %v, debug checked %v, %v; want a complete, empty scan", open, debug, err)
+	}
+	// one accept, found only by the recheck (its SYN dropped in the fast pass)
+	var mu sync.Mutex
+	tries := 0
+	spec.dial = fakeDial(func(_ context.Context, port int) (net.Conn, error) {
+		if port == 2018 {
+			mu.Lock()
+			defer mu.Unlock()
+			if tries++; tries > 1 {
+				return openConn(), nil
+			}
+		}
+		return dropped()
+	})
+	if open, debug, err := scanPorts(context.Background(), "192.0.2.13", spec); err != nil || !slices.Equal(open, []int{2018}) || !debug {
+		t.Errorf("one accept on the recheck = %v, debug checked %v, %v; want 2018 and a complete scan", open, debug, err)
+	}
+}
+
 // The host resolves once, to an IPv4 address when it has one. A link-local
 // IPv6 host keeps its zone: without it every connect fails "no route to host".
 func TestResolveHost(t *testing.T) {
@@ -724,7 +783,7 @@ func TestDefaultProbes(t *testing.T) {
 // with no route, no description, no LSSDP, no ZeroConf, and no vendor.
 func quietLAN() Probes {
 	return Probes{
-		Ports: func(context.Context, string) ([]int, bool, error) {
+		Ports: func(context.Context, string, []int) ([]int, bool, error) {
 			return nil, false, errors.New("dial tcp 192.0.2.13:1: connect: no route to host")
 		},
 		Tunnel: func(context.Context, string) (map[string]string, error) { return nil, errSilentTunnel },
@@ -747,7 +806,7 @@ func quietLAN() Probes {
 // tunnel gives (nil: it is silent); the vendor is off without a manifest URL.
 func boxProbes(answers map[string]string, manifest string) Probes {
 	pr := quietLAN()
-	pr.Ports = func(context.Context, string) ([]int, bool, error) { return livePorts, true, nil }
+	pr.Ports = func(context.Context, string, []int) ([]int, bool, error) { return livePorts, true, nil }
 	pr.Tunnel = func(ctx context.Context, _ string) (map[string]string, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -893,7 +952,7 @@ func TestRunDegrades(t *testing.T) {
 		"  manifest       not asked (no build to ask about)\n",
 		"  vendor app     index unread · cdn unreachable\n",
 		"  lssdp          no answer\n",
-		"  spotify        not advertised",
+		"  spotify        no answer (no mDNS advert, no getInfo on 9095 or 9096)\n",
 		"  tcp            scan failed · dial tcp 192.0.2.13:1: connect: no route to host\n",
 	} {
 		if !strings.Contains(out.String(), want) {
@@ -1130,7 +1189,7 @@ func TestOutsideStringsAreControlStripped(t *testing.T) {
 	} {
 		reply = c.reply
 		pr := boxProbes(hostile, manifest.URL)
-		pr.Ports = func(context.Context, string) ([]int, bool, error) {
+		pr.Ports = func(context.Context, string, []int) ([]int, bool, error) {
 			return []int{22}, false, errors.New("cut \x1b[2J off\u2028")
 		}
 		pr.UPnP = func(context.Context, string) ([]byte, error) {
@@ -1600,7 +1659,9 @@ func TestRecheckHonoursRecheckTimeout(t *testing.T) {
 	s := scanSpec{lo: 9, hi: 9, workers: 1, timeout: 50 * time.Millisecond, budget: 10 * time.Second,
 		recheck: []int{9}, recheckTimeout: 400 * time.Millisecond, recheckTries: 1} // dial nil: the live dialer
 	start := time.Now()
-	if _, _, err := scanPorts(context.Background(), "127.0.0.2", s); err != nil {
+	// the one port drops every SYN, so the scan ends errSilentHost — after
+	// the recheck, whose patience is what is timed here
+	if _, _, err := scanPorts(context.Background(), "127.0.0.2", s); !errors.Is(err, errSilentHost) {
 		t.Fatal(err)
 	}
 	if took := time.Since(start); took < 350*time.Millisecond { // fast pass 50 ms + one 400 ms recheck try
@@ -1621,31 +1682,22 @@ func TestRecheckCutByBudgetIsNotOK(t *testing.T) {
 		tries[p]++
 		n := tries[p]
 		mu.Unlock()
-		if n == 1 { // the fast pass: a slow LAN, 9095's SYN dropped
-			select {
-			case <-time.After(250 * time.Millisecond):
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			}
+		if n == 1 { // the fast pass answers at once: 9095's SYN dropped, the rest refused
 			if p == 9095 {
 				return nil, &net.OpError{Op: "dial", Err: timeoutErr{}}
 			}
 			return nil, &net.OpError{Op: "dial", Err: syscall.ECONNREFUSED}
 		}
-		select { // the recheck: 9095 is open but answers after the budget
-		case <-time.After(100 * time.Millisecond):
-			a, b := net.Pipe()
-			b.Close()
-			return a, nil
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
+		<-ctx.Done() // the recheck: 9095 has not answered when the budget ends
+		return nil, ctx.Err()
 	}
-	s := scanSpec{lo: 9090, hi: 9099, workers: 10, timeout: time.Second, budget: 300 * time.Millisecond,
-		recheck: []int{9095}, recheckTimeout: time.Second, recheckTries: 2, dial: dial}
+	// No race with the clock: the fast pass takes no time and the recheck
+	// never returns before the budget, so the budget always ends in the recheck.
+	s := scanSpec{lo: 9090, hi: 9099, workers: 10, timeout: 10 * time.Second, budget: 200 * time.Millisecond,
+		recheck: []int{9095}, recheckTimeout: 10 * time.Second, recheckTries: 2, dial: dial}
 	open, _, err := scanPorts(context.Background(), "192.0.2.13", s)
-	if err == nil && !slices.Contains(open, 9095) {
-		t.Errorf("scan = %v with no error: the budget cut the recheck, yet the scan claims a complete answer", open)
+	if err == nil || !strings.Contains(err.Error(), "recheck") || len(open) != 0 {
+		t.Errorf("scan = %v, %v: the budget cut the recheck, so the scan must say so and not claim a complete answer", open, err)
 	}
 }
 
@@ -1735,5 +1787,98 @@ func TestRunMatchesZeroConfByTheResolvedHost(t *testing.T) {
 	Run(context.Background(), config.Config{Host: "192.0.2.13"}, pr)
 	if len(got) != 2 || !got[0].Equal(net.IPv4(127, 0, 0, 1)) || !got[1].Equal(net.IPv4(192, 0, 2, 13)) {
 		t.Errorf("FindZC got %v, want [127.0.0.1 192.0.2.13]", got)
+	}
+}
+
+// mDNS drawing no answer is not "no engine": the sweep then asks the box
+// itself on the engines' two ports, as the TUI's worker does, and the first
+// that answers getInfo is the fact — its port included. An advertised
+// endpoint is asked where its SRV says, never on the known ports; and with
+// no answer anywhere the report says just that, not that no engine runs.
+func TestRunAsksTheEnginePortsWhenMDNSIsQuiet(t *testing.T) {
+	pr := quietLAN()
+	var asked []string
+	pr.ProbeZC = func(_ context.Context, addr string, _ time.Duration) (discovery.SpotifyZCInfo, bool) {
+		asked = append(asked, addr)
+		if addr == "192.0.2.13:9096" {
+			return discovery.SpotifyZCInfo{Status: 101, LibraryVersion: "3.211.130-g110e3e03\x1b[2J", Version: "2.10.0"}, true
+		}
+		return discovery.SpotifyZCInfo{}, false
+	}
+	r := Run(context.Background(), config.Config{Host: "192.0.2.13"}, pr)
+	if !slices.Equal(asked, []string{"192.0.2.13:9095", "192.0.2.13:9096"}) {
+		t.Errorf("asked %v, want the box on 9095 then 9096", asked)
+	}
+	if want := (ZCFacts{OK: true, Port: 9096, LibraryVersion: "3.211.130-g110e3e03[2J", Version: "2.10.0"}); r.ZeroConf != want {
+		t.Errorf("zeroconf = %+v, want %+v", r.ZeroConf, want)
+	}
+	var out bytes.Buffer
+	Write(&out, r, nil, time.Now())
+	if !strings.Contains(out.String(), "  spotify        :9096 · eSDK 3.211.130-g110e3e03[2J · zeroconf 2.10.0\n") {
+		t.Errorf("the report of an engine found directly:\n%s", out.String())
+	}
+
+	// advertised: the SRV's port is the one asked, even when it does not answer
+	asked = nil
+	pr.FindZC = func(context.Context, string, net.IP, time.Duration) (discovery.SpotifyEndpoint, bool) {
+		return discovery.SpotifyEndpoint{Host: "living.local.", Port: 9097}, true
+	}
+	r = Run(context.Background(), config.Config{Host: "192.0.2.13"}, pr)
+	if !slices.Equal(asked, []string{"living.local:9097"}) || r.ZeroConf.OK || r.ZeroConf.Port != 9097 {
+		t.Errorf("an advertised endpoint: asked %v, zeroconf %+v; want only its own port", asked, r.ZeroConf)
+	}
+
+	// nothing anywhere: "no answer", and no claim about the engine
+	out.Reset()
+	Write(&out, Run(context.Background(), config.Config{Host: "192.0.2.13"}, quietLAN()), nil, time.Now())
+	if !strings.Contains(out.String(), "  spotify        no answer (no mDNS advert, no getInfo on 9095 or 9096)\n") ||
+		strings.Contains(out.String(), "no engine") {
+		t.Errorf("the report with no ZeroConf answer:\n%s", out.String())
+	}
+}
+
+// A fixed port the last baseline held is confirmed like the known listeners:
+// the fast pass drops a SYN to an open port now and then, and a listener a
+// new firmware added — in no list here — then read closed in one sweep and
+// opened in the next. Main hands the scan the baseline's fixed ports; the
+// dynamic ones, never compared, are left out, as is a failed scan's list.
+func TestMainRechecksTheBaselinesFixedPorts(t *testing.T) {
+	t.Setenv("LP10_STATE_DIR", t.TempDir())
+	var got [][]int
+	probesFor = func() Probes {
+		pr := boxProbes(liveAnswers, "")
+		pr.Ports = func(_ context.Context, _ string, recheck []int) ([]int, bool, error) {
+			got = append(got, recheck)
+			return []int{80, 2018, 8080, 44317}, true, nil
+		}
+		return pr
+	}
+	t.Cleanup(func() { probesFor = DefaultProbes })
+	cfg := config.Config{Host: "192.0.2.13"}
+	var stdout, stderr bytes.Buffer
+	Main(context.Background(), cfg, nil, &stdout, &stderr) // the first sweep: no baseline yet
+	Main(context.Background(), cfg, nil, &stdout, &stderr)
+	if len(got) != 2 || got[0] != nil || !slices.Equal(got[1], []int{80, 2018, 8080}) {
+		t.Fatalf("rechecks handed to the scan = %v; want none, then the baseline's 80 2018 8080", got)
+	}
+	// the live scan confirms them with the known listeners, each once
+	list := recheckList(got[1])
+	if !slices.Contains(list, 8080) || !slices.IsSorted(list) || len(slices.Compact(slices.Clone(list))) != len(list) ||
+		len(list) != len(knownPorts)+1 {
+		t.Errorf("recheck list = %v; want the known ports and 8080, each once", list)
+	}
+	if !slices.Equal(recheckList(nil), slices.Sorted(slices.Values(knownPorts))) {
+		t.Errorf("with no baseline the list is the known ports: %v", recheckList(nil))
+	}
+	// a scan that failed is no list to confirm, and a hostile baseline is bounded
+	if r := baselineRecheck(&Report{Ports: PortFacts{Open: []int{80}, Err: "scan cut off"}}); r != nil {
+		t.Errorf("a failed scan's ports = %v", r)
+	}
+	many := &Report{Ports: PortFacts{OK: true, Open: []int{-1, 0, 70000}}}
+	for p := 1; p <= 500; p++ {
+		many.Ports.Open = append(many.Ports.Open, p)
+	}
+	if r := baselineRecheck(many); len(r) != maxBaselineRecheck || r[0] != 1 {
+		t.Errorf("a 500-port baseline adds %d ports from %d; bound %d, valid ports only", len(r), r[0], maxBaselineRecheck)
 	}
 }

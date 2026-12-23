@@ -30,10 +30,21 @@ const (
 	tunnelPoll     = 250 * time.Millisecond // write-loop wake to re-check Stop and the deadlines
 	tunnelCarryMax = 8192                   // bound a separator-free read
 
+	// trackQuarantine is how long after a read that carried a track field the
+	// reader keeps dropping the frames lp10 acts on (see tunnelReader). One
+	// push of TIT, ART and ALB can reach lp10 in several reads — the relay
+	// forwards the MCU's UART as it drains, and a lost segment comes a
+	// retransmit later — and a read that begins inside a title, right after a
+	// ';' in it, looks like frames of its own. Half a second is far past the
+	// first and covers a retransmit on a LAN, and it is well under StatusEvery:
+	// of the polls that re-read what was dropped, at most one reply falls
+	// inside a window.
+	trackQuarantine = 500 * time.Millisecond
+
 	// StatusEvery is the player poll: one STA query, whose reply carries the
 	// source, the mute, the volume and the play state. The device pushes the
 	// play state, the track, and a volume set from the Spotify app on a
-	// change (verified 2026-10-01); the knob, the remote and the mute were
+	// change (verified 2026-10-01); the touch buttons, the remote and the mute were
 	// not checked — the poll is what catches whatever is not pushed.
 	StatusEvery = 2 * time.Second
 	// SilentAfter ends a connection that has delivered no frame for this long,
@@ -42,6 +53,16 @@ const (
 	// accepted-but-never-served connection tcptunnelling sometimes hands out
 	// (seen live 2026-10-01: the next connection answered at once).
 	SilentAfter = 6 * time.Second
+
+	// rediscoverAfter failed dials in a row, the worker looks for the box
+	// again (config.Config.Rediscover: the startup search), and from then on
+	// at most once every rediscoverEvery while the dials keep failing. Three:
+	// a box that restarts refuses a dial or two and is back at its address,
+	// and a search is a multicast query out of every interface. Thirty
+	// seconds: a box that got a new DHCP lease is found within that of coming
+	// back, and one that is simply off costs the LAN two queries a minute.
+	rediscoverAfter = 3
+	rediscoverEvery = 30 * time.Second
 
 	// CommandDeadline prevents a command made while the tunnel is down from
 	// applying minutes later after a reconnect: brief blips recover
@@ -74,24 +95,100 @@ type Command struct {
 	TS    time.Time
 }
 
+// deviceHost is where the box is now: the host the run started with, or the
+// address a search during the run found it at (State.Host). The three workers
+// that talk to the box ask it before every dial and probe.
+func deviceHost(st *protocol.State, cfg config.Config) string {
+	if h := st.Host(); h != "" {
+		return h
+	}
+	return cfg.Host
+}
+
 // tunnelAddr resolves the tunnel address; LP10_TUNNEL_ADDR overrides it for
 // tests.
-func tunnelAddr(cfg config.Config) string {
+func tunnelAddr(st *protocol.State, cfg config.Config) string {
 	if a := os.Getenv("LP10_TUNNEL_ADDR"); a != "" {
 		return a
 	}
-	return net.JoinHostPort(cfg.Host, strconv.Itoa(tunnel.Port))
+	return net.JoinHostPort(deviceHost(st, cfg), strconv.Itoa(tunnel.Port))
+}
+
+// dialResult is how one connection lifecycle's dial ended.
+type dialResult int
+
+const (
+	dialEnded  dialResult = iota // cut short by the quit: neither a failure nor a connection
+	dialFailed                   // nothing accepted
+	dialMade                     // something accepted (the lifecycle ran on from there)
+)
+
+// rediscovery is the tunnel worker's search for a box that is no longer where
+// the run found it: a power cut restarts the box, the router hands it another
+// address, and every dial to the old one fails until lp10 is restarted. It
+// counts the failed dials and says when a search is due (rediscoverAfter,
+// rediscoverEvery); the search itself is the startup one, handed down in
+// config.Config.Rediscover.
+type rediscovery struct {
+	find  func(context.Context) (string, bool) // nil: the host is pinned and nothing is ever searched
+	fails int                                  // failed dials in a row
+	last  time.Time                            // when the last search began (zero: none yet)
+}
+
+// newRediscovery is the worker's search state. LP10_TUNNEL_ADDR fixes the
+// tunnel's address, so a new host could change nothing: no search then (the
+// hermetic test runs set it, and must put no multicast on the wire).
+func newRediscovery(cfg config.Config) *rediscovery {
+	if os.Getenv("LP10_TUNNEL_ADDR") != "" {
+		return &rediscovery{}
+	}
+	return &rediscovery{find: cfg.Rediscover}
+}
+
+// count takes one lifecycle's dial: a connection ends the streak of failures,
+// a dial the quit cut short changes nothing.
+func (r *rediscovery) count(d dialResult) {
+	switch d {
+	case dialFailed:
+		r.fails++
+	case dialMade:
+		r.fails = 0
+	}
+}
+
+// due reports whether a search should run at now.
+func (r *rediscovery) due(now time.Time) bool {
+	return r.find != nil && r.fails >= rediscoverAfter && (r.last.IsZero() || now.Sub(r.last) >= rediscoverEvery)
+}
+
+// search looks for the box once and, when it answers at another address than
+// the present one, moves the workers there (State.SetHost). It ends with stop
+// as well as ctx, so a quit never waits for a search window. It says nothing
+// in State's note slot: the dial notes already tell the screen the box is
+// away, and the system view shows the host it moved to.
+func (r *rediscovery) search(ctx context.Context, control *runControl, st *protocol.State, cfg config.Config, now time.Time) {
+	r.last = now
+	sctx, end := stopContext(ctx, control)
+	defer end()
+	host, ok := r.find(sctx)
+	if !ok || host == "" || sctx.Err() != nil || host == deviceHost(st, cfg) {
+		return
+	}
+	st.SetHost(host)
 }
 
 // tunnelWorker maintains the device's control connection (:2018): it
 // reconnects with backoff, seeds current values on connect, polls the player
 // status, applies the device's frames to State, and writes queued commands.
-// It never dies.
+// When the dials keep failing it looks for the box again (rediscovery). It
+// never dies.
 func tunnelWorker(ctx context.Context, control *runControl, st *protocol.State, cfg config.Config, cmds <-chan Command, snapshotPath string) {
 	defer control.drained.Set() // whatever ends the worker ends the drain wait too
 	backoff := InitialBackoff
 	var carry []Command // commands whose write failed (and those queued behind it), retried on the next connection
+	again := newRediscovery(cfg)
 	for !control.stop.IsSet() && ctx.Err() == nil {
+		dial := dialEnded // what a panic leaves it at: it counts as nothing
 		func() {
 			defer func() {
 				if r := recover(); r != nil {
@@ -103,15 +200,25 @@ func tunnelWorker(ctx context.Context, control *runControl, st *protocol.State, 
 					control.stop.Wait(time.Second)
 				}
 			}()
-			backoff, carry = tunnelOnceContext(ctx, control, st, cfg, cmds, backoff, carry, snapshotPath)
+			backoff, carry, dial = tunnelOnceContext(ctx, control, st, cfg, cmds, backoff, carry, snapshotPath)
 		}()
+		again.count(dial)
+		if again.due(time.Now()) && !control.stop.IsSet() && ctx.Err() == nil {
+			// Fenced on its own: the search parses what the LAN answers, and
+			// a panic in it must not cost the carry, as one in the lifecycle
+			// above does.
+			fence(st, control, "discovery", func() { again.search(ctx, control, st, cfg, time.Now()) })
+		}
 	}
 }
 
 // tunnelOnceContext is one connection lifecycle, returning the next reconnect
-// backoff and the commands to carry into the next connection.
-func tunnelOnceContext(ctx context.Context, control *runControl, st *protocol.State, cfg config.Config, cmds <-chan Command, backoff time.Duration, carry []Command, snapshotPath string) (time.Duration, []Command) {
+// backoff, the commands to carry into the next connection, and how its dial
+// ended.
+func tunnelOnceContext(ctx context.Context, control *runControl, st *protocol.State, cfg config.Config, cmds <-chan Command, backoff time.Duration, carry []Command, snapshotPath string) (time.Duration, []Command, dialResult) {
+	held := len(carry)
 	carry = ageCarry(st, carry, time.Now())
+	aged := len(carry) < held // ageCarry noted a lost command in this attempt
 	dialer := net.Dialer{
 		Timeout: tunnelDialTimeout,
 		KeepAliveConfig: net.KeepAliveConfig{
@@ -122,14 +229,23 @@ func tunnelOnceContext(ctx context.Context, control *runControl, st *protocol.St
 		},
 	}
 	st.StartConnection()
-	conn, err := dialer.DialContext(ctx, "tcp", tunnelAddr(cfg))
+	// Stop ends a dial in flight: with no connection there is nothing to
+	// drain, and Runtime.Close would otherwise sit out its whole drain window
+	// behind a box that is not on the LAN.
+	dctx, endDial := stopContext(ctx, control)
+	conn, err := dialer.DialContext(dctx, "tcp", tunnelAddr(st, cfg))
+	endDial() // the dial is over: a connection it made is not bound to dctx
 	if err != nil {
 		st.Disconnect()
-		if ctx.Err() != nil {
-			return backoff, carry
+		if ctx.Err() != nil || control.stop.IsSet() {
+			return backoff, carry, dialEnded
 		}
-		st.Note(dialNote(err))
-		return waitBackoff(control, backoff), carry
+		// State keeps one note: the lost command's stays up for this attempt,
+		// and the next failed dial says why the box is away.
+		if !aged {
+			st.Note(dialNote(err))
+		}
+		return waitBackoff(control, backoff), carry, dialFailed
 	}
 	dialed := time.Now()
 	// Not "connected" yet: a dial that succeeds proves only that something
@@ -243,9 +359,9 @@ func tunnelOnceContext(ctx context.Context, control *runControl, st *protocol.St
 	closeConn()
 
 	if control.stop.IsSet() || ctx.Err() != nil {
-		return backoff, carry
+		return backoff, carry, dialMade
 	}
-	return waitBackoff(control, backoff), carry
+	return waitBackoff(control, backoff), carry, dialMade
 }
 
 // dialNote words a failed dial for the connecting screen: a refusal (the box
@@ -412,24 +528,43 @@ func commandWire(cmd Command, now time.Time) (wire string, stale bool) {
 // status poll, or are the device's echo of lp10's own sets; what nothing
 // re-reads — the VND service word, the PEQ preset names and the VER build of
 // the seed — is kept, display-only.
+//
+// The title's text does not have to share a read with its TIT: the transport
+// may cut "TIT:Song;" from "VOL:100;" exactly at the ';'. So the reads of the
+// next trackQuarantine are track reads as well, and so is whatever follows a
+// separator-free flood — text that long can only be a track field, and its
+// tail must not start a frame.
 func tunnelReader(st *protocol.State, conn net.Conn, done chan struct{}) {
 	defer close(done)
-	defer func() { recover() }()
+	defer func() {
+		// A panic ends the reader (done closes, so the writer reconnects),
+		// noted like the writer's: a frame that panics every time would
+		// otherwise flap the link with nothing on screen.
+		if r := recover(); r != nil {
+			st.Note(fmt.Sprintf("tunnel reader: %v", r))
+		}
+	}()
 	buf := make([]byte, 4096)
 	var carry string
-	carryTrack := false // the partial frame in carry began in a track read
+	carryTrack := false      // the partial frame in carry began in a track read
+	var trackUntil time.Time // reads before this are track reads (trackQuarantine)
 	for {
 		n, err := conn.Read(buf)
 		if n > 0 {
 			updates, rest := tunnel.ParseFrames(carry + string(buf[:n]))
-			if len(rest) > tunnelCarryMax {
+			flood := len(rest) > tunnelCarryMax
+			if flood {
 				rest = "" // separator-free flood: drop, keep framing
 			}
 			carry = rest
 			// a frame split by the read boundary belongs to the read it began in:
 			// "ALB:Album;VO" + "L:100;" must not apply VOL:100 on the second read
-			trackRead := carryTrack || slices.ContainsFunc(updates, isTrackField)
-			carryTrack = trackRead && rest != ""
+			now := time.Now()
+			if carryTrack || flood || slices.ContainsFunc(updates, isTrackField) {
+				trackUntil = now.Add(trackQuarantine)
+			}
+			trackRead := now.Before(trackUntil)
+			carryTrack = trackRead && (rest != "" || flood)
 			for _, u := range updates {
 				if trackRead && actedOn(u) {
 					continue

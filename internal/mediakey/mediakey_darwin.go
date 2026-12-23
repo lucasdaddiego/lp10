@@ -27,20 +27,15 @@ var (
 // denied, so granting Accessibility takes effect without restarting lp10.
 const retryInterval = 3 * time.Second
 
-// nxKeyDown is the data1 key-state nibble for a press (0x0B is a release). It
-// lives here rather than in mediakey.go because goMediaKey is its only user and
-// that function is darwin-only — declared in the portable file it would read
-// as dead code on every other GOOS (staticcheck U1000); classify/decide stay
-// portable because the cross-platform tests exercise them.
-const nxKeyDown = 0x0A
-
-// goMediaKey is called from the C tap callback (mediakey_darwin.m) for each
-// system-defined aux-button event, on the tap's run-loop thread. It returns 1 to
-// consume the event and 0 to pass it through.
+// goMediaKey is called from the C tap callback (mediakey_darwin.m) with the
+// data1 of each system-defined aux-button event, on the tap's run-loop thread.
+// It returns 1 to consume the event and 0 to pass it through. The decoding is
+// here and not in the callback so the portable tests cover it (decodeAux).
 //
 //export goMediaKey
-func goMediaKey(keyCode C.int, keyState C.int) C.int {
-	k := classify(int(keyCode))
+func goMediaKey(data1 C.long) C.int {
+	keyCode, keyState, repeat := decodeAux(int(data1))
+	k := classify(keyCode)
 	if k == KeyNone {
 		// Not a transport key. Volume/brightness ride the same NX_SYSDEFINED
 		// mask, so this path sits on the event-delivery latency of every aux
@@ -53,7 +48,7 @@ func goMediaKey(keyCode C.int, keyState C.int) C.int {
 	if connected != nil {
 		conn = connected()
 	}
-	act, swallow := decide(k, int(keyState) == nxKeyDown, conn)
+	act, swallow := decide(k, keyState, repeat, conn)
 	if act && onKey != nil {
 		onKey(k)
 	}

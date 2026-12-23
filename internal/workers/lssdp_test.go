@@ -116,9 +116,11 @@ func TestLSSDPWorkerStopsMidProbe(t *testing.T) {
 	addr, hits := fakeLSSDP(t, "")
 	stop := startLSSDP(t, protocol.NewState(), addr)
 	eventually(t, "the first probe in flight", 5*time.Second, func() bool { return hits.Load() == 1 })
+	// Unstopped, the probe waits out what is left of its 1.5 s: a bound just
+	// under that tells the two apart without failing on a loaded machine.
 	start := time.Now()
 	stop()
-	if el := time.Since(start); el > 500*time.Millisecond {
+	if el := time.Since(start); el > lssdpTimeout-300*time.Millisecond {
 		t.Errorf("worker took %v to stop with a probe in flight", el)
 	}
 }

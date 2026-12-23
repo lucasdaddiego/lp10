@@ -30,6 +30,11 @@ const (
 	pollLagging = 3 // extra looks while Spotify still names the last song
 	seekStep    = 10 * time.Second
 	seekSettle  = 400 * time.Millisecond // presses this close together are one seek
+	// nextFor is how long the list of what comes next is believed. The phone
+	// can queue a song or shuffle at any moment and nothing tells lp10, so the
+	// list is read again when it is this old: one more request in every third
+	// look while a song plays, not one with each.
+	nextFor = 30 * time.Second
 )
 
 type nowState struct {
@@ -37,6 +42,7 @@ type nowState struct {
 	at      time.Time         // when pb.Position held
 	running bool              // the position moves
 	next    []spotify.Track
+	nextAt  time.Time // when next was read
 
 	// polling: when the next look is due (zero: only a change asks for one),
 	// the look that is out, and until when Spotify asked to be left alone
@@ -44,6 +50,7 @@ type nowState struct {
 	busy           bool
 	seq            int
 	lagging        int
+	failed         bool // the last look failed, and the notice line has said so
 
 	// what the last tick saw, to notice changes
 	seen       bool
@@ -55,10 +62,11 @@ type nowState struct {
 
 	seekDue time.Time // a seek waits for the presses to end (zero: none)
 
-	coverURL string // the cover asked for
-	cover    image.Image
-	colour   color.RGBA
-	coloured bool
+	coverURL   string // the cover asked for
+	coverRetry bool   // the network kept it away: the next look asks again
+	cover      image.Image
+	colour     color.RGBA
+	coloured   bool
 }
 
 type (
@@ -73,6 +81,7 @@ type (
 		img      image.Image
 		colour   color.RGBA
 		coloured bool
+		retry    bool // no image, and not for good: the network failed
 	}
 	seekDoneMsg struct{ err error }
 )
@@ -87,9 +96,19 @@ func spotifySource(s protocol.Snapshot) bool {
 	return name == "Spotify" || name == "Network" || name == ""
 }
 
-// pollSoon asks for a look once a change has reached Spotify.
+// pollSoon asks for a look once a change has reached Spotify. A look that is
+// already out was taken before the change: its answer would put the old
+// state back on screen and move the next look a whole interval away.
 func (m *model) pollSoon(now time.Time) {
 	m.now.due, m.now.lagging = now.Add(pollSettle), 0
+	m.now.dropLook()
+}
+
+// dropLook disowns the look that is out, if any: nowAnswer takes only the
+// answer that carries the current number.
+func (n *nowState) dropLook() {
+	n.seq++
+	n.busy = false
 }
 
 // position is how far into the song playback is at now.
@@ -134,8 +153,7 @@ func (m *model) nowTick(s protocol.Snapshot, now time.Time) {
 	}
 	if !spotifySource(s) {
 		n.pb, n.next, n.due, n.seekDue, n.service = nil, nil, time.Time{}, time.Time{}, s.Service
-		n.seq++
-		n.busy = false
+		n.dropLook()
 		return
 	}
 
@@ -176,9 +194,8 @@ func (m *model) nowTick(s protocol.Snapshot, now time.Time) {
 		}
 		n.seekDue = time.Time{}
 		pos, sp := n.position(now), m.sp
-		n.seq++ // an answer from before the seek has the old position
-		n.busy = false
-		m.pollSoon(now)
+		n.dropLook()        // an answer from before the seek has the old position
+		n.due = time.Time{} // and so has one from before Spotify took it: seekDoneMsg asks
 		m.request(func(ctx context.Context) tea.Msg { return seekDoneMsg{sp.Seek(ctx, device, pos)} })
 		return
 	}
@@ -192,8 +209,8 @@ func (m *model) nowTick(s protocol.Snapshot, now time.Time) {
 	n.seq++
 	n.due = time.Time{}
 	seq, sp, known := n.seq, m.sp, ""
-	if n.pb != nil && len(n.next) > 0 {
-		known = n.pb.Track.URI
+	if n.pb != nil && len(n.next) > 0 && now.Sub(n.nextAt) < nextFor {
+		known = n.pb.Track.URI // the same song and a fresh list: the look leaves the list alone
 	}
 	m.request(func(ctx context.Context) tea.Msg {
 		msg := nowMsg{seq: seq}
@@ -222,11 +239,17 @@ func (m *model) nowAnswer(msg nowMsg, now time.Time) {
 	n.busy = false
 	if msg.err != nil {
 		if wait, ok := errors.AsType[*spotify.WaitError](msg.err); ok {
-			n.waitUntil = now.Add(wait.After)
+			n.waitUntil = now.Add(wait.After) // being told to wait is no fault
+		} else if !n.failed {
+			// Said once for a run of failures, not with every retry: the cover
+			// and the position going stale need a reason on screen.
+			n.failed = true
+			m.failNotice(requestError(msg.err), "")
 		}
 		n.due = now.Add(pollRetry)
 		return
 	}
+	n.failed = false
 	if msg.pb == nil || msg.pb.DeviceID != n.device {
 		// nothing loaded, or it plays somewhere else
 		n.pb, n.next = nil, nil
@@ -242,7 +265,7 @@ func (m *model) nowAnswer(msg nowMsg, now time.Time) {
 	}
 	switch same := n.pb != nil && n.pb.Track.URI == msg.pb.Track.URI; {
 	case msg.next != nil:
-		n.next = upNext(msg.pb.Track, msg.next)
+		n.next, n.nextAt = upNext(msg.pb.Track, msg.next), now
 	case !same:
 		n.next = nil
 	}
@@ -253,6 +276,9 @@ func (m *model) nowAnswer(msg nowMsg, now time.Time) {
 		if now.Sub(n.quietSince) > clockAfter {
 			n.due = time.Time{} // the clock is up: the next change asks again
 		}
+	}
+	if n.coverRetry {
+		n.coverURL, n.coverRetry = "", false // Spotify answered, so the network is back
 	}
 	m.wantCover()
 }
@@ -273,24 +299,29 @@ func upNext(current spotify.Track, list []spotify.Track) []spotify.Track {
 }
 
 // wantCover fetches the cover of the song on screen when it is not the one in
-// hand. One that cannot be fetched is not asked for again: the pattern stands
-// in for it.
+// hand. One the server refuses, or that is no image lp10 can draw
+// (artwork.ErrNoCover), is not asked for again: the pattern stands in for it.
+// One the network kept away is asked for again after the next look Spotify
+// answers, never sooner: a tick-by-tick retry would hammer a dead link.
 func (m *model) wantCover() {
 	n := &m.now
 	if n.pb == nil || n.pb.Track.Cover == n.coverURL {
 		return
 	}
-	n.coverURL, n.cover, n.coloured, m.tint = n.pb.Track.Cover, nil, false, nil
+	n.coverURL, n.coverRetry, n.cover, n.coloured, m.tint = n.pb.Track.Cover, false, nil, false, nil
 	if n.coverURL == "" {
 		return
 	}
 	url, get := n.coverURL, getCover
 	m.request(func(ctx context.Context) tea.Msg {
 		msg := coverMsg{url: url}
-		if img, err := get(ctx, url); err == nil {
-			msg.img = img
-			msg.colour, msg.coloured = artwork.Dominant(img)
+		img, err := get(ctx, url)
+		if err != nil {
+			msg.retry = !errors.Is(err, artwork.ErrNoCover)
+			return msg
 		}
+		msg.img = img
+		msg.colour, msg.coloured = artwork.Dominant(img)
 		return msg
 	})
 }
@@ -298,6 +329,7 @@ func (m *model) wantCover() {
 func (m *model) coverAnswer(msg coverMsg) {
 	if n := &m.now; msg.url == n.coverURL {
 		n.cover, n.colour, n.coloured, m.tint = msg.img, msg.colour, msg.coloured, nil
+		n.coverRetry = msg.retry
 	}
 }
 
@@ -322,6 +354,9 @@ func (m *model) seek(delta time.Duration) {
 		}
 		n.moveTo(pos, now, n.running)
 		n.seekDue = now.Add(seekSettle)
+		// A look that is out has the place from before the press: landing
+		// before the seek goes, it would be the place the seek is sent to.
+		n.dropLook()
 	}
 }
 

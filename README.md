@@ -32,7 +32,8 @@ $ lp10
 `lp10` turns the Arylic LP10 (a LibreWireless / LUCI network streamer) into a
 live terminal dashboard — a player, a Spotify search, the sound controls and a
 system read-out, one view at a time — from a single Go executable. No companion app, no
-browser, no background daemon, no password: run `lp10`, get one screen.
+background daemon, no password, and no browser but for the optional Spotify
+login: run `lp10`, get one screen.
 
 Since firmware `AR241CP_8747` (the vendor's 2026-09-30 OTA) the box has no
 ssh, telnet or adb at all, so lp10 speaks only what the box answers on the
@@ -79,10 +80,10 @@ Spotify ZeroConf answers for its identity.
 - **The volume bridge** — on firmware 8747 the Spotify app's volume slider
   stopped changing what the room hears: the level reaches the device's
   register and the app's slider, but not the audible stage (TEARDOWN §8.1).
-  The knob, the remote and a tunnel `VOL` still work, because they go through
-  the MCU. So lp10 re-sends as a tunnel `VOL` the first volume reading of each
-  connection and every later level the device reports that lp10 did not set
-  itself: the room follows the Spotify slider again, about 0.1–0.2 s behind
+  The touch buttons, the remote and a tunnel `VOL` still work, because they go
+  through the MCU. So lp10 re-sends as a tunnel `VOL` the first volume reading
+  of each connection and every later level the device reports that lp10 did not
+  set itself: the room follows the Spotify slider again, about 0.1–0.2 s behind
   it. Only while lp10 runs; the real fix is the vendor's.
 - **Sound** (`3` or `e`) — the EQ switch and its preset, treble / mid / bass
   tone, the deep-bass switch and level, balance, and the output cap (Max
@@ -185,11 +186,12 @@ The window shows one **view** at a time — **playing**, **search**, **sound** o
 |-----|--------|
 | `1` · `2` · `3` · `4` | playing · search · sound · system |
 | `/` | also opens the search |
-| `tab` / `shift-tab` | next view |
+| `tab` / `shift+tab` | next / previous view |
 | `esc` | back to the player |
 | `?` | help page (a second `?` closes it) |
 | `e` · `i` | also open sound · system, and close them again |
 | `l` | log in to Spotify |
+| `c` | on the Spotify login page: change the client ID (while a login waits: copy its link) |
 | `q` / `Q` | quit — from a view, first back to the player |
 
 **Playing**
@@ -209,8 +211,9 @@ logs out. **Sound** — `↑` / `↓` select a control, `←` / `→` adjust it,
 a switch or steps the preset. **System** — `↑` / `↓` scroll and `←` / `→`
 page when the read-out is taller than the terminal (the footer says how much is
 off-screen; the help page scrolls the same way); `u` asks the vendor's manifest
-whether the firmware is current — the one request that leaves the LAN, only on
-that key; a verdict answers a repeat `u` for half an hour. When a `lp10 sweep`
+whether the firmware is current — a request to the vendor, sent only on that
+key (what else leaves the LAN: [Security](#security--threat-model)); a verdict
+answers a repeat `u` for half an hour. When a `lp10 sweep`
 baseline exists, the device section also says what moved since it — firmware,
 MCU or Spotify eSDK — or that nothing did.
 
@@ -258,7 +261,7 @@ These ride the same plain-text control connection as the player, TCP
 equalizer is read-only (`←` / `→` / `enter` are refused with a notice), and
 the last-known values are restored instantly from cache on launch.
 
-> **Heads-up:** a low **Max Volume** is what makes the Bluetooth remote and
+> **Heads-up:** a low **Max Volume** is what makes the IR remote and
 > Spotify seem unable to turn the volume up (they hit the cap). Set it to 100
 > for the full range.
 
@@ -391,8 +394,8 @@ framing and no auth (TEARDOWN §6.3):
   150 ms; quitting still writes what was already queued.
 - **The volume bridge** — the first volume reading of each connection, and
   any later level the device reports that lp10 did not set, goes back out as
-  `VOL:n;` (see [Features](#features)). For a knob or remote change, already
-  applied, the re-send changes nothing.
+  `VOL:n;` (see [Features](#features)). For a touch-button or remote change,
+  already applied, the re-send changes nothing.
 - **Probes that need no tunnel** — the LSSDP responder and the Spotify
   engine's ZeroConf endpoint, as above. The vendor's manifest is asked only on
   `u` (and by `lp10 sweep`).
@@ -493,11 +496,16 @@ window. With more than one LP10, set `name` to the target's advertised name to
 pick it (e.g. `name = "Living"`); otherwise the sole/first one is used. It is
 pure UDP — no bound port, no dependency, ~tens of milliseconds when the device
 is present, and it falls back to `host` if nothing answers, so startup never
-blocks on a missing device. An address a responder advertises is used only when
+blocks on a missing device. The lease can also change while lp10 runs (a power
+cut restarts the box): after three failed dials of the tunnel in a row lp10
+runs the same search again, at most once every 30 seconds while the tunnel stays
+down, and moves to the address the box answers at now — the system view shows
+it. An address a responder advertises is used only when
 it is on the LAN (private or link-local): a rogue responder cannot send lp10 —
 or `lp10 sweep`'s scan of every port — to a public host, and the sweep prints
 its target before it dials anything. Set `discover = false` to pin `host` (an
-IP, or a `.local` name your OS resolves).
+IP, or a `.local` name your OS resolves); a pinned host is never searched for
+again either.
 
 `LP10_HOST` overrides `host` for a single run and skips discovery. Persistent
 state (the volume and EQ snapshot used for instant first paint, and the `lp10
@@ -509,8 +517,8 @@ DHCP lease found by discovery keeps them).
 ### Environment overrides
 
 Beyond `LP10_HOST`, everything else is a test / development hook. Set-but-empty
-switches off the probe it names for `LP10_LSSDP_HOST`, `LP10_ZC_ADDR` and
-`LP10_OTA_URL`; for the others an empty value is the same as unset
+switches off what it names for `LP10_LSSDP_HOST`, `LP10_ZC_ADDR`,
+`LP10_OTA_URL` and `LP10_MEDIAKEYS`; for the others an empty value is the same as unset
 (`LP10_TUNNEL_ADDR` empty still means the configured host's `:2018`):
 
 | Variable | Effect |
@@ -520,6 +528,7 @@ switches off the probe it names for `LP10_LSSDP_HOST`, `LP10_ZC_ADDR` and
 | `LP10_LSSDP_HOST` | the UDP:1800 liveness probe's target (`host` or `host:port`) |
 | `LP10_ZC_ADDR` | a fixed Spotify ZeroConf `host:port`, skipping mDNS |
 | `LP10_OTA_URL` | the vendor's firmware manifest URL — set it empty to switch the on-demand check off (`u` then says the check is off) |
+| `LP10_MEDIAKEYS` | set it empty to leave the macOS media keys to the other apps (no tap) |
 | `LP10_DEBUG` | append every `:2018` chunk, both directions, to this file (created `0600`, one quoted line per chunk; at 8 MiB it moves to `<path>.1` and a new file starts, so two files at most) for a bug report — tunnel traffic only, never a path, an address or a config value |
 | `LP10_COVERDIR` · `LP10_DUMP_DIR` | `make cover` instrumentation · dump every layout the invariants test renders |
 
@@ -561,7 +570,7 @@ internal/atomicfile/    temp-sibling + fsync + rename writes for the persisted s
 internal/debuglog/      the opt-in `LP10_DEBUG` frame log of the tunnel's traffic
 internal/tui/           Bubble Tea model, rendering, input dispatch, helpers
 internal/sweep/         `lp10 sweep` — the read-only inventory, its baseline and diff
-internal/testutil/      test helpers (env isolation, the binary builder, a fake :2018 tunnel)
+internal/testutil/      test helpers (the lp10 binary builder, a fake :2018 tunnel)
 internal/e2e/           end-to-end tests (argv contract, pty sessions against the fake tunnel)
 docs/TEARDOWN.md        device teardown & technical reference (hardware, audio path, env store, LUCI/MsgBox, the :2018 tunnel, protocols, OTA, firmware history)
 ```
@@ -569,6 +578,7 @@ docs/TEARDOWN.md        device teardown & technical reference (hardware, audio p
 ## Dependencies
 
 - [`bubbletea/v2`](https://github.com/charmbracelet/bubbletea) / [`lipgloss/v2`](https://github.com/charmbracelet/lipgloss) / [`x/ansi`](https://github.com/charmbracelet/x) — terminal UI (x/ansi: style-preserving clipping)
+- [`colorprofile`](https://github.com/charmbracelet/colorprofile) — the terminal's colour depth, which picks how the cover is drawn
 - [`BurntSushi/toml`](https://github.com/BurntSushi/toml) — config
 - [`golang.org/x/text`](https://pkg.go.dev/golang.org/x/text) — NFC normalisation of device strings (display width is `x/ansi`)
 - [`creack/pty`](https://github.com/creack/pty) — pty end-to-end tests only

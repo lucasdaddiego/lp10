@@ -33,6 +33,7 @@ type fakeSpotify struct {
 	player string // the answer to /v1/me/player ("": nothing loaded)
 	next   string // the answer to /v1/me/player/queue
 	looks  int    // how often the player was asked for
+	nexts  int    // how often the queue was
 }
 
 // took returns what list holds, safely.
@@ -70,6 +71,7 @@ func newFakeSpotify(t *testing.T) *fakeSpotify {
 				w.WriteHeader(http.StatusNoContent)
 				return
 			}
+			f.nexts++
 			io.WriteString(w, `{"queue":[`+f.next+`]}`)
 		case "/v1/me/player/seek":
 			f.mu.Lock()

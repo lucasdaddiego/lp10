@@ -46,9 +46,9 @@ type scanSpec struct {
 // At that rate the box also drops a SYN to an OPEN port now and then: the
 // first saved 8747 baseline (2026-10-01) lacked 9095 while the ZeroConf probe
 // of the same sweep answered on it. So the listeners the box is known to run,
-// and the debug ports, are confirmed one by one afterwards (recheck): a fast
-// pass alone would turn a dropped SYN into "closed" and the next sweep into a
-// false "opened".
+// the debug ports, and the fixed ports the last baseline held (recheckList)
+// are confirmed one by one afterwards (recheck): a fast pass alone would turn
+// a dropped SYN into "closed" and the next sweep into a false "opened".
 var liveScan = scanSpec{lo: 1, hi: 65535, workers: 768, timeout: 400 * time.Millisecond, budget: 60 * time.Second,
 	recheck: knownPorts, recheckTimeout: 1500 * time.Millisecond, recheckTries: 2}
 
@@ -56,13 +56,48 @@ var liveScan = scanSpec{lo: 1, hi: 65535, workers: 768, timeout: 400 * time.Mill
 // far (TEARDOWN §7: 8530 and 8747), the debug ports included.
 var knownPorts = []int{22, 23, 80, 2018, 2345, 5000, 5037, 5555, 7000, 7777, 9095, 9096, 49494}
 
+// maxBaselineRecheck bounds the ports a baseline adds to the recheck (each is
+// dialled on a goroutine of its own); the box has had eight listeners.
+const maxBaselineRecheck = 64
+
+// baselineRecheck is the fixed ports the last baseline held open. A listener
+// a new firmware adds is in no list here, and the fast pass drops a SYN to an
+// open port now and then (see liveScan): confirmed by nobody, such a port
+// read "closed" in one sweep and "opened" in the next, a false change each
+// time. The dynamic ones are never compared, so never confirmed.
+func baselineRecheck(prev *Report) []int {
+	if prev == nil || !prev.Ports.OK {
+		return nil
+	}
+	fixed := slices.DeleteFunc(slices.Clone(prev.Ports.Open), func(p int) bool { return p < 1 || p > 65535 || isDynamic(p) })
+	return fixed[:min(len(fixed), maxBaselineRecheck)]
+}
+
+// recheckList is what a live scan confirms one by one: the known listeners
+// and also (the baseline's), each once.
+func recheckList(also []int) []int {
+	return slices.Compact(slices.Sorted(slices.Values(slices.Concat(knownPorts, also))))
+}
+
+// errSilentHost is a scan in which no port answered: not one accepted, not
+// one refused. A timed-out connect is a closed port only on a box that is
+// there — the LP10 drops the first SYN to a closed port (see liveScan), so a
+// closed port and an absent box look the same from one connect. Only an
+// accept, or a reset, proves something was there to answer; without one the
+// scan is no inventory: a box that had gone off the LAN (or an LP10_HOST that
+// leads nowhere) read "nothing fixed open" and "ssh/telnet/adb closed", and
+// that empty scan replaced the baseline's ports.
+var errSilentHost = errors.New("no answer: not one port accepted or refused a connect (the host is silent or not there)")
+
 // scanPorts connect-scans host's TCP ports s.lo..s.hi and returns the ones
 // that accepted, sorted; each is closed at once, nothing is sent. A refused or
 // timed-out connect is a closed port. Any other failure (no route to host, a
 // sandbox's "operation not permitted") says nothing about the port, and would
 // say the same about every other: the scan stops with that error. A scan cut
-// off by its budget returns what it found and says how far it got. The debug
-// ports in the range go first, and debugChecked says each of them answered.
+// off by its budget returns what it found and says how far it got. A scan in
+// which no port accepted or refused is errSilentHost. The debug ports in the
+// range go first, and debugChecked says each of them answered — a host that
+// was heard from, that is.
 func scanPorts(ctx context.Context, host string, s scanSpec) (open []int, debugChecked bool, err error) {
 	ctx, cancel := context.WithTimeout(ctx, s.budget)
 	defer cancel()
@@ -88,7 +123,8 @@ func scanPorts(ctx context.Context, host string, s scanSpec) (open []int, debugC
 	var (
 		mu       sync.Mutex
 		answered int
-		debugOK  int // the debug ports that answered
+		refused  bool // a connect was reset: with an accept, the proof a host is there
+		debugOK  int  // the debug ports that answered
 		fatal    error
 		wg       sync.WaitGroup
 	)
@@ -112,6 +148,8 @@ func scanPorts(ctx context.Context, host string, s scanSpec) (open []int, debugC
 					cancel()
 					mu.Unlock()
 					continue
+				case errors.Is(err, syscall.ECONNREFUSED):
+					refused = true
 				}
 				answered++
 				if slices.Contains(first, p) {
@@ -149,13 +187,16 @@ func scanPorts(ctx context.Context, host string, s scanSpec) (open []int, debugC
 		}
 	}
 	slices.Sort(open)
-	debugChecked = debugOK == len(first)
+	heard := len(open) > 0 || refused
+	debugChecked = heard && debugOK == len(first)
 	total := s.hi - s.lo + 1
 	switch {
 	case fatal != nil:
 		return open, debugChecked, fatal
 	case answered < total:
 		return open, debugChecked, fmt.Errorf("scan cut off: %d of %d ports answered in %s", answered, total, s.budget)
+	case !heard:
+		return nil, false, errSilentHost
 	}
 	return open, debugChecked, nil
 }

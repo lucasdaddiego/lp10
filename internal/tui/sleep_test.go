@@ -350,3 +350,44 @@ func TestSleepTooLateOnReconnectIsCancelled(t *testing.T) {
 		t.Error("the late-but-close timer should pause")
 	}
 }
+
+// The timer goes by the clock on the wall. On macOS the monotonic clock
+// stands still while the machine sleeps, and Go compares two times by it when
+// both carry its reading: a timer armed before the lid closed for the night
+// would count on from where it was in the morning, and pause the room then.
+// The deadline carries no such reading, so every comparison falls to the wall
+// clock, where that night reads as hours late and the timer is cancelled.
+func TestSleepGoesByTheWallClock(t *testing.T) {
+	m, st, collect := makeModel(t)
+	m.key(kr('s')) // armed from time.Now(), monotonic reading and all
+	collect()
+	if strings.Contains(m.sleepAt.String(), " m=") {
+		t.Fatalf("the deadline carries a monotonic reading: %v", m.sleepAt)
+	}
+	// The morning after, as the wall clock has it (the monotonic clock of a
+	// machine that slept through the night would say a few minutes).
+	morning := time.Now().Round(0).Add(8 * time.Hour)
+	if lbl, final := m.sleepLabel(morning); lbl != GL["sleep"]+" 0s" || !final {
+		t.Errorf("label in the morning = %q (final %v), want the countdown run out", lbl, final)
+	}
+	m.sleepFire(morning, st.Snap())
+	if got := wire(collect()); len(got) != 0 || !m.sleepAt.IsZero() || !st.Snap().Playing {
+		t.Errorf("in the morning: sent %v, armed %v, playing %v; want the timer cancelled and the room left alone",
+			got, !m.sleepAt.IsZero(), st.Snap().Playing)
+	}
+	if !strings.HasPrefix(m.notice, "sleep timer cancelled · it ran out 7h") {
+		t.Errorf("notice = %q", m.notice)
+	}
+
+	// On time, with times that never had a monotonic reading.
+	t0 := time.Date(2026, 8, 22, 23, 0, 0, 0, time.Local)
+	m.sleepCycle(t0)
+	m.sleepFire(t0.Add(14*time.Minute), st.Snap())
+	if got := collect(); len(got) != 0 || m.sleepAt.IsZero() {
+		t.Fatalf("a minute early: sent %v, armed %v", wire(got), !m.sleepAt.IsZero())
+	}
+	m.sleepFire(t0.Add(15*time.Minute+time.Second), st.Snap())
+	if got := wire(collect()); !slices.Equal(got, []string{"POP"}) || !m.sleepAt.IsZero() {
+		t.Errorf("at the deadline: sent %v, armed %v; want [POP] and disarmed", got, !m.sleepAt.IsZero())
+	}
+}

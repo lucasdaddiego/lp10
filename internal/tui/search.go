@@ -165,7 +165,7 @@ func (m *model) searchKey(ev keyEvent) bool {
 			return true
 		}
 		return false
-	case kTab:
+	case kTab, kBackTab:
 		return false
 	}
 	return true

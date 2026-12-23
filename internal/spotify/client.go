@@ -127,6 +127,11 @@ func (c *Client) load() (s saved) {
 func (c *Client) store(s saved, access string, expires time.Time) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.storeLocked(s, access, expires)
+}
+
+// storeLocked is store with mu held.
+func (c *Client) storeLocked(s saved, access string, expires time.Time) error {
 	c.saved, c.access, c.expires = s, access, expires
 	if c.path == "" {
 		return nil
@@ -192,7 +197,7 @@ func (c *Client) token(ctx context.Context, form url.Values) (tokenReply, error)
 		return tokenReply{}, err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	status, _, body, err := c.do(req)
+	status, header, body, err := c.do(req)
 	if err != nil {
 		return tokenReply{}, err
 	}
@@ -201,6 +206,11 @@ func (c *Client) token(ctx context.Context, form url.Values) (tokenReply, error)
 	switch {
 	case r.Error == "invalid_grant":
 		return tokenReply{}, errGrant
+	// A busy Spotify says nothing about the login: on a refresh it stands.
+	case status == http.StatusTooManyRequests:
+		return tokenReply{}, waitError(header)
+	case status >= 500:
+		return tokenReply{}, fmt.Errorf("request failed at Spotify (HTTP %d)", status)
 	case status != http.StatusOK && r.Error != "":
 		return tokenReply{}, fmt.Errorf("login failed at Spotify: %s", protocol.Bounded(r.Error, 60))
 	case status != http.StatusOK:
@@ -234,35 +244,52 @@ func (c *Client) accessToken(ctx context.Context, stale string) (string, error) 
 	c.refreshMu.Lock()
 	defer c.refreshMu.Unlock()
 	c.mu.Lock()
-	s, access, expires := c.saved, c.access, c.expires
+	held, access, expires := c.saved, c.access, c.expires
 	c.mu.Unlock()
-	if s.RefreshToken == "" {
+	if held.RefreshToken == "" {
 		return "", ErrLogin
 	}
 	if access != "" && access != stale && time.Now().Before(expires) {
 		return access, nil
 	}
+	s := held
 	r, err := c.refresh(ctx, s)
-	if errors.Is(err, errGrant) {
+	for errors.Is(err, errGrant) {
 		// Another lp10 may have refreshed, and Spotify may then have retired
-		// the token held here: the file has the newer one.
-		if disk := c.load(); disk.ClientID == s.ClientID && disk.RefreshToken != "" && disk.RefreshToken != s.RefreshToken {
-			s = disk
-			r, err = c.refresh(ctx, s)
+		// the token held here: the file has the newer one. The file is read
+		// after every refusal, so the write that ends the login comes right
+		// after a look at it, never over a token that was not tried. Only a
+		// write from outside gives the loop another turn.
+		disk := c.load()
+		if disk.ClientID != s.ClientID || disk.RefreshToken == "" || disk.RefreshToken == s.RefreshToken {
+			break
 		}
+		s = disk
+		r, err = c.refresh(ctx, s)
 	}
-	if errors.Is(err, errGrant) {
-		_ = c.Logout()
-		return "", ErrLogin
-	}
-	if err != nil {
+	if err != nil && !errors.Is(err, errGrant) {
 		return "", err // a network fault or a busy Spotify: the login stands
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	switch {
+	case c.saved != held:
+		// The user logged out, changed the client ID or logged in again while
+		// the request was out. That choice stands: storing the answer here
+		// would bring back the login it replaced.
+		if c.saved.RefreshToken != "" && c.access != "" && time.Now().Before(c.expires) {
+			return c.access, nil
+		}
+		return "", ErrLogin
+	case err != nil: // the token is dead: the login goes, the client ID stays
+		_ = c.storeLocked(saved{ClientID: held.ClientID}, "", time.Time{})
+		return "", ErrLogin
 	}
 	if r.RefreshToken != "" {
 		s.RefreshToken = r.RefreshToken
 	}
 	// A failed save costs a login next run, not this request.
-	_ = c.store(s, r.AccessToken, expiry(r))
+	_ = c.storeLocked(s, r.AccessToken, expiry(r))
 	return r.AccessToken, nil
 }
 
@@ -338,13 +365,19 @@ func apiError(status int, header http.Header, body []byte) error {
 	case r.Error.Reason == "PREMIUM_REQUIRED":
 		return ErrPremium
 	case status == http.StatusTooManyRequests:
-		if s := protocol.Bounded(header.Get("Retry-After"), 8); s != "" {
-			n, _ := strconv.Atoi(s)
-			return &WaitError{After: time.Duration(max(n, 1)) * time.Second}
-		}
-		return &WaitError{After: time.Minute}
+		return waitError(header)
 	case msg != "":
 		return fmt.Errorf("refused by Spotify: %s", msg)
 	}
 	return fmt.Errorf("request failed at Spotify (HTTP %d)", status)
+}
+
+// waitError is a 429 as a WaitError: for as long as Retry-After says, or a
+// minute when it says nothing.
+func waitError(header http.Header) error {
+	if s := protocol.Bounded(header.Get("Retry-After"), 8); s != "" {
+		n, _ := strconv.Atoi(s)
+		return &WaitError{After: time.Duration(max(n, 1)) * time.Second}
+	}
+	return &WaitError{After: time.Minute}
 }

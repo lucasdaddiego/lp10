@@ -567,8 +567,8 @@ func TestFooterFit(t *testing.T) {
 			t.Errorf("W=%d: the fact lost its place: %q", W, plain)
 		}
 		for _, h := range diagFooters {
-			if DispW(h)+1+4 <= W {
-				if !strings.HasPrefix(plain, h+" ") {
+			if DispW(h)+footerGap+4 <= W {
+				if !strings.HasPrefix(plain, h+spaces(footerGap)) {
 					t.Errorf("W=%d: footer %q, want the hint %q", W, plain, h)
 				}
 				break

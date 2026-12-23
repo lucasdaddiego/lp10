@@ -120,7 +120,12 @@ type model struct {
 	artKey   artKey
 	artLines []string
 	kittyTx  string // an image for the terminal, sent by the next Update
-	tint     *tint
+	// kittySent: an image went to the terminal this run, so Run deletes it on
+	// the way out. resizedAt is when the window last changed size: the image
+	// waits until a drag has ended (coverSettle).
+	kittySent bool
+	resizedAt time.Time
+	tint      *tint
 	// pending are commands a key handler wants run; dispatch hands them over
 	pending []tea.Cmd
 

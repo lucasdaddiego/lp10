@@ -32,15 +32,16 @@ const (
 	zcFirstProbeLag  = time.Second // let the tunnel and LSSDP go first at startup
 )
 
-// zcTarget is the worker's target: the configured host (endpoint found over
-// mDNS), or LP10_ZC_ADDR — a fixed host:port that skips mDNS (tests point it
-// at a local HTTP server); set-but-empty disables the worker entirely, as the
-// hermetic e2e runs do.
-func zcTarget(cfg config.Config) (host, fixed string, enabled bool) {
+// zcTarget is the worker's target: where the box is now (deviceHost; the
+// endpoint is found over mDNS), or LP10_ZC_ADDR — a fixed host:port that skips
+// mDNS (tests point it at a local HTTP server); set-but-empty disables the
+// worker entirely, as the hermetic e2e runs do.
+func zcTarget(st *protocol.State, cfg config.Config) (host, fixed string, enabled bool) {
 	if a, set := os.LookupEnv("LP10_ZC_ADDR"); set {
 		return "", a, a != ""
 	}
-	return cfg.Host, "", cfg.Host != ""
+	h := deviceHost(st, cfg)
+	return h, "", h != ""
 }
 
 // zcResolve turns the configured host into the IPv4 the mDNS A records are
@@ -53,7 +54,7 @@ func zcResolve(ctx context.Context, host string) net.IP {
 }
 
 // zcFind is the mDNS lookup, a var so tests can stand in a fake advertiser
-// without putting multicast on the wire (mirroring workers.classify).
+// without putting multicast on the wire.
 var zcFind = discovery.FindSpotifyZC
 
 // zcPorts are the engines' known ports, tried on the box's own address when
@@ -75,7 +76,7 @@ func zcDirect(ctx context.Context, ip net.IP) (addr string, port int, info disco
 }
 
 func zcWorker(ctx context.Context, control *runControl, st *protocol.State, cfg config.Config) {
-	host, fixed, ok := zcTarget(cfg)
+	host, fixed, ok := zcTarget(st, cfg)
 	if !ok {
 		return
 	}
@@ -98,6 +99,13 @@ func zcWorker(ctx context.Context, control *runControl, st *protocol.State, cfg 
 		st.SetSpotifyZC(zc, port)
 	}
 	probe := func() {
+		if fixed == "" {
+			// A search may have found the box at a new address: the endpoint
+			// held is the old address's, and is to be found again.
+			if h, _, _ := zcTarget(st, cfg); h != host {
+				host, addr = h, ""
+			}
+		}
 		if addr == "" {
 			ip := zcResolve(ctx, host)
 			ep, found := zcFind(ctx, host, ip, zcFindTimeout)
@@ -111,7 +119,10 @@ func zcWorker(ctx context.Context, control *runControl, st *protocol.State, cfg 
 				record(info)
 				return
 			}
-			addr, port, placed = ep.Addr(), ep.Port, len(ep.IP) > 0
+			// Matched, not "has an address": the sole advertiser the lookup
+			// falls back to can carry an A record and still be a neighbour's
+			// speaker, and the box matched by its name can carry none.
+			addr, port, placed = ep.Addr(), ep.Port, ep.Matched
 		}
 		info, ok := discovery.ProbeSpotifyZC(ctx, addr, zcProbeTimeout)
 		if !ok {

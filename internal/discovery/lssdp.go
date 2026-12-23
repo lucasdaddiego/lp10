@@ -1,16 +1,18 @@
 // LSSDP — the LibreWireless "LUCI SSDP" responder on UDP 1800. Unlike mDNS
 // (which the AirPlay daemon answers) this is the device's own control stack
-// answering, with no auth and no ssh in the loop: an M-SEARCH to the box — or
-// to the SSDP multicast group — comes back as a plain "KEY:VALUE" header list
-// (DeviceName, FWVERSION, State, NETMODE, USN, …). Two uses: a discovery
-// fallback when mDNS is quiet, and a liveness probe that still works while
-// the device's sshd is refusing lp10 (the rapid-reconnect lockout), so the
-// "connecting…" state can say whether the box is there at all.
+// answering, with no auth: an M-SEARCH to the box — or to the SSDP multicast
+// group — comes back as a plain "KEY:VALUE" header list (DeviceName,
+// FWVERSION, State, NETMODE, USN, …). Two uses: a discovery fallback when
+// mDNS is quiet, and a liveness probe that still works while the :2018
+// tunnel is refusing lp10 or silent, so the "connecting…" state can say
+// whether the box is there at all. It is also where the box names its
+// firmware build.
 
 package discovery
 
 import (
 	"context"
+	"errors"
 	"net"
 	"strconv"
 	"strings"
@@ -82,12 +84,19 @@ func parseLSSDP(b []byte) (LSSDPInfo, bool) {
 	return info, seen > 0
 }
 
-// ProbeLSSDP sends one unicast M-SEARCH to host (a bare host uses the LSSDP
-// port; an explicit host:port is honoured, for tests) and waits for its reply.
-// timeout is the whole probe's budget, a hostname's lookup included: the
-// .local name of an absent box can hold the resolver for seconds, and that
-// wait must neither outlive the probe nor — ctx being the runtime's — a
-// shutdown. One datagram each way; false on no/garbage answer.
+// lssdpSends is how many times one probe sends its M-SEARCH, evenly across
+// the budget left after the lookup. It is UDP, to a box on Wi-Fi: with one
+// datagram, one loss read as a dead box — and cost `lp10 sweep` the firmware
+// build, so the vendor was not asked at all.
+const lssdpSends = 3
+
+// ProbeLSSDP sends a unicast M-SEARCH to host (a bare host uses the LSSDP
+// port; an explicit host:port is honoured, for tests) and waits for its reply,
+// sending again (lssdpSends in all) while none comes. timeout is the whole
+// probe's budget, a hostname's lookup included: the .local name of an absent
+// box can hold the resolver for seconds, and that wait must neither outlive
+// the probe nor — ctx being the runtime's — a shutdown. The first datagram
+// back is the answer; false when there is none or it is garbage.
 func ProbeLSSDP(ctx context.Context, host string, timeout time.Duration) (LSSDPInfo, bool) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -107,17 +116,33 @@ func ProbeLSSDP(ctx context.Context, host string, timeout time.Duration) (LSSDPI
 	// The deadline, or the runtime cancelling ctx, closes the socket — which
 	// is what unblocks the read.
 	defer context.AfterFunc(ctx, func() { c.Close() })()
-	if _, err := c.Write([]byte(msearch)); err != nil {
-		return LSSDPInfo{}, false
+	start, left := time.Now(), timeout
+	if d, ok := ctx.Deadline(); ok {
+		left = d.Sub(start)
 	}
 	buf := make([]byte, 2048)
-	n, err := c.Read(buf)
-	if err != nil {
-		return LSSDPInfo{}, false
+	for i := range lssdpSends {
+		if _, err := c.Write([]byte(msearch)); err != nil {
+			return LSSDPInfo{}, false
+		}
+		// each send waits its share of the budget, then the next goes out
+		if err := c.SetReadDeadline(start.Add(left * time.Duration(i+1) / lssdpSends)); err != nil {
+			return LSSDPInfo{}, false
+		}
+		n, err := c.Read(buf)
+		if err == nil {
+			info, ok := parseLSSDP(buf[:n])
+			info.IP = raddr.IP
+			return info, ok
+		}
+		// anything but the wait running out — a refused port, the closed
+		// socket of a cancelled probe — ends it
+		var ne net.Error
+		if !errors.As(err, &ne) || !ne.Timeout() {
+			return LSSDPInfo{}, false
+		}
 	}
-	info, ok := parseLSSDP(buf[:n])
-	info.IP = raddr.IP
-	return info, ok
+	return LSSDPInfo{}, false
 }
 
 // resolveUDP4 is net.ResolveUDPAddr("udp4") under a context: an IP literal is
@@ -157,32 +182,48 @@ func ResolveIPv4(ctx context.Context, host string) net.IP {
 // FindLP10LSSDP is the mDNS fallback: a multicast M-SEARCH out every
 // interface (like FindLP10), collecting responders until timeout, returning
 // the LP10 (CAST_MODEL — other Arylic units share the firmware prefix and the
-// platform, and ssh-ing into an amp with the LP10's password is the one thing
-// this must never do) whose DeviceName best matches nameHint, else the first
-// LP10. An exact hinted match returns early; otherwise the window runs out so
-// a slower named device isn't beaten by a faster wrong one. ctx ends the
-// window early.
+// platform, and lp10 must never drive an amp as if it were the LP10) whose
+// DeviceName best matches nameHint, else the first LP10. An exact hinted
+// match returns early; otherwise the window runs out so a slower named device
+// isn't beaten by a faster wrong one. ctx ends the window early.
 func FindLP10LSSDP(ctx context.Context, nameHint string, timeout time.Duration) (Device, bool) {
-	var found []LSSDPInfo
+	w := lssdpWindow{hint: nameHint}
 	var early Device
-	out := query(ctx, lssdpMulticast, []byte(msearch), timeout, false, func(r reply) bool {
-		info, ok := parseLSSDP(r.data)
-		if !ok || !lanScoped(r.from) { // an off-LAN source is nothing to dial
-			return false
-		}
-		info.IP = r.from
-		found = append(found, info)
-		if nameHint != "" && isLP10(info) && hintExact(info.Name, nameHint) {
-			early = lssdpDevice(info)
-			return true
-		}
-		return false
+	out := query(ctx, lssdpMulticast, []byte(msearch), timeout, false, func(r reply) (stop bool) {
+		early, stop = w.reply(r)
+		return stop
 	})
 	switch out {
 	case queryStopped:
 		return early, true
 	case queryTimedOut:
-		return pickLSSDP(found, nameHint)
+		return pickLSSDP(w.found, nameHint)
+	}
+	return Device{}, false
+}
+
+// lssdpWindow is one FindLP10LSSDP window: the name hint and the LP10s that
+// have answered so far, at most maxCollected of them (see there).
+type lssdpWindow struct {
+	hint  string
+	found []LSSDPInfo
+}
+
+// reply takes one datagram of the window. It keeps the responder when it is
+// an LP10 answering from a LAN address — an off-LAN source is nothing to
+// dial — and returns it, true, when it carries the hint as its name: the one
+// answer that ends the window early.
+func (w *lssdpWindow) reply(r reply) (Device, bool) {
+	info, ok := parseLSSDP(r.data)
+	if !ok || !lanScoped(r.from) || !isLP10(info) {
+		return Device{}, false
+	}
+	info.IP = r.from
+	if w.hint != "" && hintExact(info.Name, w.hint) {
+		return lssdpDevice(info), true
+	}
+	if len(w.found) < maxCollected {
+		w.found = append(w.found, info)
 	}
 	return Device{}, false
 }

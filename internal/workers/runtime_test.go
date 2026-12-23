@@ -1,11 +1,14 @@
 package workers
 
 import (
+	"errors"
 	"maps"
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -109,6 +112,67 @@ func TestRuntimeWithoutStateDirOrBox(t *testing.T) {
 	r.Close(DrainTimeout)
 	if el := time.Since(start); el >= DrainTimeout {
 		t.Errorf("Close took %v with nothing connected, want well under the %v drain budget", el, DrainTimeout)
+	}
+}
+
+// unansweredAddr is a loopback address where a dial draws no answer, as one to
+// a box that is off the LAN does: a listener that never accepts, its backlog
+// (one: the kernel's own listen call, net.Listen asks for the system maximum)
+// filled here. The test is skipped where a full backlog refuses instead.
+func unansweredAddr(t *testing.T) string {
+	t.Helper()
+	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM, 0)
+	if err != nil {
+		t.Skip("no socket:", err)
+	}
+	t.Cleanup(func() { syscall.Close(fd) })
+	if err := syscall.Bind(fd, &syscall.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}}); err != nil {
+		t.Skip("no loopback bind:", err)
+	}
+	if err := syscall.Listen(fd, 1); err != nil {
+		t.Skip("no listen:", err)
+	}
+	sa, err := syscall.Getsockname(fd)
+	in4, ok := sa.(*syscall.SockaddrInet4)
+	if err != nil || !ok {
+		t.Skip("no listener address:", err)
+	}
+	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(in4.Port))
+	for range 64 {
+		c, err := net.DialTimeout("tcp", addr, 300*time.Millisecond)
+		if err != nil {
+			var ne net.Error
+			if errors.As(err, &ne) && ne.Timeout() {
+				return addr
+			}
+			t.Skip("a full backlog does not leave a dial unanswered here:", err)
+		}
+		t.Cleanup(func() { c.Close() })
+	}
+	t.Skip("the listener's backlog never filled")
+	return ""
+}
+
+// Quitting while the tunnel worker is in a dial — the box is off the LAN, and
+// the worker spends most of its time there: with no connection there is
+// nothing to drain, so Close ends the dial instead of sitting out its drain
+// window behind it, and the quit is no failure to note. The drain budget here
+// is past the dial's own timeout: a dial left to run would hold Close for
+// those 3 s, one that Close ended returns in milliseconds, and half the
+// timeout tells the two apart on any machine.
+func TestRuntimeCloseEndsADialInFlight(t *testing.T) {
+	t.Setenv("LP10_TUNNEL_ADDR", unansweredAddr(t))
+	disableProbes(t)
+	st := protocol.NewState()
+	r := StartRuntime(st, config.Config{Host: "box"})
+	eventually(t, "the dial in flight", 5*time.Second, func() bool { return st.Snap().Attempts == 1 })
+	start := time.Now()
+	r.Close(2 * tunnelDialTimeout)
+	if el := time.Since(start); el > tunnelDialTimeout/2 {
+		t.Errorf("Close took %v behind a dial in flight, want the dial ended at once", el)
+	}
+	if s := st.Snap(); s.Error != "" || s.Attempts != 1 {
+		t.Errorf("after Close: note %q, %d attempts; want the one dial ended by the quit, unnoted", s.Error, s.Attempts)
 	}
 }
 

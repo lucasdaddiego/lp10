@@ -70,9 +70,12 @@ func deviceID() string {
 // verdict. Every failure is a verdict too (Err set), so the overlay never waits
 // on a check that silently went nowhere. When the vendor offers a build, the
 // package URL it names comes back too (the sweep HEADs it for the bundle's
-// size and date).
-func OTACheck(ctx context.Context, url, build string) protocol.OTAInfo {
-	info := protocol.OTAInfo{At: time.Now(), Asked: build}
+// size and date). At is when the answer or the failure landed, not when the
+// request left: the verdict's age and its fresh window (otaFresh) count from
+// there.
+func OTACheck(ctx context.Context, url, build string) (info protocol.OTAInfo) {
+	info.Asked = build
+	defer func() { info.At = time.Now() }()
 	if !protocol.ValidBuild(build) { // LAN input, bound for a request body
 		info.Err = "unrecognised firmware string"
 		return info

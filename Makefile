@@ -8,7 +8,9 @@ RELEASE     := -trimpath -ldflags "-s -w"
 
 # CI pins the toolchain to go.mod's `go` line (setup-go go-version-file), so the
 # ci target runs under the same one: staticcheck in particular reads export data
-# and refuses a newer local toolchain.
+# and refuses a newer local toolchain. gofmt is a binary of its own, which
+# GOTOOLCHAIN does not switch: the target runs the one in that toolchain's
+# GOROOT.
 CI_GO       := go$(shell awk '/^go /{print $$2}' go.mod)
 
 .DEFAULT_GOAL := help
@@ -28,7 +30,7 @@ test: ## Vet and run the test suite
 	go test ./...
 
 ci: ## Everything CI runs, in CI's order and toolchain: gofmt, vet, go fix -diff, staticcheck, govulncheck, race tests
-	@unformatted="$$(gofmt -l .)"; if [ -n "$$unformatted" ]; then echo "These files need gofmt:"; echo "$$unformatted"; exit 1; fi
+	@unformatted="$$("$$(GOTOOLCHAIN=$(CI_GO) go env GOROOT)/bin/gofmt" -l .)"; if [ -n "$$unformatted" ]; then echo "These files need gofmt:"; echo "$$unformatted"; exit 1; fi
 	GOTOOLCHAIN=$(CI_GO) go vet ./...
 	GOTOOLCHAIN=$(CI_GO) go fix -diff ./...
 	GOTOOLCHAIN=$(CI_GO) go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...

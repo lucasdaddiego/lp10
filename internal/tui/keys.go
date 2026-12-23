@@ -23,7 +23,8 @@ const (
 	kRight
 	kUp
 	kDown
-	kTab // tab and shift-tab alike: both step to the next numbered view
+	kTab     // the next numbered view
+	kBackTab // shift+tab: the one before
 	kBackspace
 	kCtrl // ctrl and a letter, in r
 	kRune
@@ -35,8 +36,8 @@ type keyEvent struct {
 }
 
 // translate normalizes one key press: special keys dispatch on Key.Code
-// (shift+tab arrives as KeyTab + ModShift under bubbletea v2 and folds into
-// kTab), printable keys carry their character in Key.Text.
+// (shift+tab arrives as KeyTab + ModShift under bubbletea v2), printable keys
+// carry their character in Key.Text.
 func translate(k tea.Key) keyEvent {
 	if k.Mod == tea.ModCtrl && k.Code >= 'a' && k.Code <= 'z' {
 		return keyEvent{kind: kCtrl, r: k.Code}
@@ -55,6 +56,9 @@ func translate(k tea.Key) keyEvent {
 	case tea.KeyDown:
 		return keyEvent{kind: kDown}
 	case tea.KeyTab:
+		if k.Mod&tea.ModShift != 0 {
+			return keyEvent{kind: kBackTab}
+		}
 		return keyEvent{kind: kTab}
 	case tea.KeyBackspace:
 		return keyEvent{kind: kBackspace}
@@ -184,10 +188,21 @@ func (m *model) key(ev keyEvent) (quit bool) {
 // event was one of them.
 func (m *model) viewKey(ev keyEvent) bool {
 	switch ev.kind {
-	case kTab:
-		// tab cycles the numbered views; help is not in the loop
+	case kTab, kBackTab:
+		// tab cycles the numbered views and shift+tab goes the other way;
+		// help is not in the loop, so from there either one steps into it
 		if !m.miniMode() {
-			m.setView((m.view + 1) % numberedViews)
+			next := (m.view + 1) % numberedViews
+			if ev.kind == kBackTab {
+				next = (m.view + numberedViews - 1) % numberedViews
+			}
+			if m.view >= numberedViews { // help: tab opens the first view, shift+tab the last
+				next = viewPlayer
+				if ev.kind == kBackTab {
+					next = numberedViews - 1
+				}
+			}
+			m.setView(next)
 		}
 		return true
 	case kEsc:
@@ -262,7 +277,8 @@ func (m *model) scrollKey(ev keyEvent) bool {
 }
 
 // updateCheck is u in the system view: it asks the vendor's manifest directly
-// — the one request that leaves the LAN, so it is a deliberate keystroke,
+// — a request that leaves the LAN for the vendor's server (the others that
+// leave it go to Spotify, after a login), so it is a deliberate keystroke,
 // never a side effect of opening the view. LP10_OTA_URL set empty switches the check off and its worker
 // never starts, so a raised request would leave the update line on
 // "checking…" for the rest of the run: the notice says the check is off

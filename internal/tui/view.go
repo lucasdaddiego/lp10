@@ -364,7 +364,7 @@ func (m *model) nowBar(s protocol.Snapshot, now time.Time, W int) string {
 		right, rightW = text+"   "+right, w+3+rightW
 	}
 	mark := playMark(s) + " "
-	what := Clip(cmp.Or(g.label(), stateText(s)), max(W-rightW-DispW(mark)-2, 1))
+	what := Clip(cmp.Or(g.label(), m.stateText(s)), max(W-rightW-DispW(mark)-2, 1))
 	return between(m.accent().render(mark)+ps.txt.render(what), DispW(mark)+DispW(what), right, rightW, W)
 }
 

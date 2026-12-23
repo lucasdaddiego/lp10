@@ -40,12 +40,10 @@ static CGEventRef tapCallback(CGEventTapProxy proxy, CGEventType type,
     @autoreleasepool {
         NSEvent *e = [NSEvent eventWithCGEvent:event];
         if (e != nil && [e subtype] == NX_SUBTYPE_AUX_CONTROL_BUTTONS) {
-            long data1   = [e data1];
-            int  keyCode = (int)((data1 & 0xFFFF0000) >> 16);
-            int  keyState = (int)((data1 & 0x0000FF00) >> 8);
-            // goMediaKey applies the shared classify/decide logic (Go) and
-            // returns 1 to consume the event, 0 to pass it through.
-            consume = goMediaKey(keyCode, keyState) != 0;
+            // goMediaKey decodes data1 (key code, key state, auto-repeat) and
+            // applies the shared classify/decide logic (Go); it returns 1 to
+            // consume the event, 0 to pass it through.
+            consume = goMediaKey((long)[e data1]) != 0;
         }
     }
     return consume ? NULL : event;

@@ -58,6 +58,8 @@ func (c *Client) StartLogin() (*Login, error) {
 	// Loopback only: nothing else on the network can reach it.
 	ln, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", callbackPort))
 	if err != nil {
+		// Any free port will do: for a PKCE request to a loopback IP literal
+		// Spotify matches the registered URI's path and lets the port differ.
 		ln, err = net.Listen("tcp4", "127.0.0.1:0")
 	}
 	if err == nil {

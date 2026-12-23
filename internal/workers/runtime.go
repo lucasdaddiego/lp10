@@ -11,8 +11,8 @@ import (
 )
 
 // Runtime owns the long-lived background workers and the command queue. Close
-// lets the tunnel write what is still queued, persists the snapshot, and then
-// joins every worker, so Run never returns while a worker still references
+// lets the tunnel write what is still queued, joins every worker, and then
+// persists the snapshot, so Run never returns while a worker still references
 // State or its persistence paths.
 type Runtime struct {
 	Commands chan Command
@@ -128,8 +128,9 @@ func PreloadSnapshot(st *protocol.State, cached *config.CachedSnapshot) {
 }
 
 // Close stops the workers — the tunnel first writes what is still queued,
-// waiting at most drain for it — persists the snapshot, and waits for every
-// worker. It is safe to call more than once.
+// waiting at most drain for it — waits for every worker, and then persists
+// the snapshot: after the join, because the tunnel worker writes the same
+// file mid-session. It is safe to call more than once.
 func (r *Runtime) Close(drain time.Duration) {
 	r.closeOnce.Do(func() {
 		r.control.stop.Set()

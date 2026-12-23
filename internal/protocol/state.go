@@ -25,6 +25,11 @@ type State struct {
 	connected bool
 	lastRx    time.Time // the latest frame (zero: none this connection)
 	attempts  int       // connections tried this run
+	// host is where the device is now, when a search during the run found it
+	// at another address than the one the run started with ("": it has not
+	// moved). The tunnel worker sets it; the probe workers and the system
+	// view read it.
+	host string
 
 	// the player, as the tunnel reports it
 	track     *Track // the track the device announced this run (nil: none yet, or the source moved)
@@ -32,8 +37,9 @@ type State struct {
 	source    string // the input: NET, BT, LINE-IN, USBPLAY ("" until read)
 	playing   bool
 	playKnown bool // the device has reported a play state on this connection
-	// played: this input has played during this run, so when it stops it is
-	// paused rather than idle.
+	// played: the device has reported this input playing during this run, so
+	// when it stops it is paused rather than idle. Only the device's word
+	// sets it: a play key on a box with nothing loaded starts nothing.
 	played   bool
 	playHold time.Time
 	vol      int
@@ -282,7 +288,7 @@ func (st *State) applyVolLocked(vol int, now time.Time) {
 // (verified by ear 2026-10-01: the room followed the app's slider within a
 // fraction of a second while lp10 ran). So a level the device reports that lp10 did not set (outside
 // the local echo hold), and the first one of each connection, is sent back
-// as it is. For a knob or remote change, already applied, the re-send is a
+// as it is. For a touch-button or remote change, already applied, the re-send is a
 // no-op.
 func (st *State) TakeVolumeBridge() (int, bool) {
 	st.mu.Lock()
@@ -294,17 +300,16 @@ func (st *State) TakeVolumeBridge() (int, bool) {
 	return st.bridgeVol, true
 }
 
+// applyPlayLocked records the device's play state. The echo hold guards the
+// play flag alone: a start the device reports inside it (the answer to the
+// key that armed the hold) is still a start, and without it the pause that
+// follows would read as idle until the next poll said "playing".
 func (st *State) applyPlayLocked(playing bool, now time.Time) {
 	st.playKnown = true
-	if !held(st.playHold, now) {
-		st.setPlayingLocked(playing)
-	}
-}
-
-// setPlayingLocked is the one place the play flag changes.
-func (st *State) setPlayingLocked(playing bool) {
 	st.played = st.played || playing
-	st.playing = playing
+	if !held(st.playHold, now) {
+		st.playing = playing
+	}
 }
 
 // applySourceLocked records the input. A change drops the track and the
@@ -386,7 +391,7 @@ func (st *State) ToggleOptimistic() bool {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	was := st.playing
-	st.setPlayingLocked(!was)
+	st.playing = !was // not played: that waits for the device to say it started
 	st.playHold = time.Now().Add(PlayHoldDuration)
 	return was
 }
@@ -407,7 +412,7 @@ func (st *State) PauseOptimistic() (pause, known bool) {
 	if !st.playing {
 		return false, true
 	}
-	st.setPlayingLocked(false)
+	st.playing = false
 	st.playHold = time.Now().Add(PlayHoldDuration)
 	return true, true
 }
@@ -566,6 +571,23 @@ func (st *State) LastRx() time.Time {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	return st.lastRx
+}
+
+// SetHost records the address a search during the run found the device at
+// (control-stripped: it is what the LAN answered, and the system view shows
+// it).
+func (st *State) SetHost(host string) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.host = printable(host)
+}
+
+// Host is the address the device moved to during the run, or "" while it is
+// still at the one the run started with.
+func (st *State) Host() string {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.host
 }
 
 // ---- preload ----
@@ -732,6 +754,9 @@ type DiagnosticSnapshot struct {
 
 	LastRx time.Time // the tunnel's latest frame (zero: none this connection)
 	MCU    string    // the MCU firmware as VER reports it ("" until read)
+	// Host is the address the device moved to during the run ("": it is still
+	// at the configured or discovered one the run started with).
+	Host string
 
 	// LSSDP is the device's last UDP:1800 answer (nil: unanswered or never
 	// probed); LSSDPProbeAt / LSSDPOKAt time the last probe and last answer.
@@ -763,6 +788,7 @@ func (st *State) DiagnosticView() DiagnosticSnapshot {
 		Snapshot:     st.snapLocked(),
 		LastRx:       st.lastRx,
 		MCU:          st.mcu,
+		Host:         st.host,
 		LSSDP:        st.lssdp,
 		LSSDPProbeAt: st.lssdpProbeAt,
 		LSSDPOKAt:    st.lssdpOKAt,

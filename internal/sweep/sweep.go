@@ -80,9 +80,11 @@ type Report struct {
 }
 
 // PortFacts is the TCP connect scan of the box: every port from 1 to 65535
-// that accepted a connection. Only a scan that got an answer from every port
-// is OK; a cut-off or failed one says why in Err, keeps the ports it did find
-// in Open (so a debug port still shows), and is never compared.
+// that accepted a connection. Only a scan that reached a verdict for every
+// port — accepted, refused or, on a host that answered at least one connect,
+// timed out — is OK; a cut-off or failed one, or one no port answered, says
+// why in Err, keeps the ports it did find in Open (so a debug port still
+// shows), and is never compared.
 type PortFacts struct {
 	OK   bool  `json:"ok"`
 	Open []int `json:"open"` // sorted; the dynamic ones included (see isDynamic)
@@ -186,6 +188,9 @@ type BundleFacts struct {
 
 const (
 	probeTimeout = 6 * time.Second
+	// zcDirectTimeout is one getInfo asked of an engine port directly: an open
+	// one answers in tens of ms, a closed one refuses after about 1 s.
+	zcDirectTimeout = 2 * time.Second
 
 	upnpPort = 49494 // dmr: the DLNA renderer's description and control
 
@@ -196,12 +201,21 @@ const (
 	maxField = 128      // one string from the device or the vendor, in runes
 )
 
+// zcPorts are the Spotify engines' getInfo ports (the Pro engine's 9095, the
+// legacy HiFi one's 9096), asked on the box itself when mDNS names none — the
+// two the TUI's ZeroConf worker asks.
+var zcPorts = []int{9095, 9096}
+
 // Probes are the network-side functions Run uses, injectable for tests.
 type Probes struct {
 	// Ports connect-scans host and returns the open ports, sorted, and
-	// whether every debug port answered. With an error, the ports are the
-	// ones found before the scan stopped.
-	Ports func(ctx context.Context, host string) (open []int, debugChecked bool, err error)
+	// whether every debug port answered. recheck are ports to confirm one by
+	// one besides the known listeners. With an error, the ports are the ones
+	// found before the scan stopped.
+	Ports func(ctx context.Context, host string, recheck []int) (open []int, debugChecked bool, err error)
+	// Recheck is what Run hands Ports to confirm: the fixed ports the last
+	// baseline held (Main sets it; see baselineRecheck).
+	Recheck []int
 	// Tunnel asks the :2018 getters at addr and returns the answers by code.
 	// With an error, the answers are the ones that came before it.
 	Tunnel   func(ctx context.Context, addr string) (map[string]string, error)
@@ -236,8 +250,10 @@ func DefaultProbes() Probes {
 		url = ""
 	}
 	return Probes{
-		Ports: func(ctx context.Context, host string) ([]int, bool, error) {
-			return scanPorts(ctx, host, liveScan)
+		Ports: func(ctx context.Context, host string, recheck []int) ([]int, bool, error) {
+			s := liveScan
+			s.recheck = recheckList(recheck)
+			return scanPorts(ctx, host, s)
 		},
 		Tunnel: func(ctx context.Context, addr string) (map[string]string, error) {
 			return readTunnel(ctx, addr, liveTunnel)
@@ -300,11 +316,22 @@ func Run(ctx context.Context, cfg config.Config, pr Probes) Report {
 	if ep, ok := pr.FindZC(ctx, cfg.Host, zcIP, probeTimeout); ok {
 		r.ZeroConf.Port = ep.Port
 		if zc, ok := pr.ProbeZC(ctx, ep.Addr(), probeTimeout); ok {
-			r.ZeroConf.OK = true
-			r.ZeroConf.LibraryVersion, r.ZeroConf.Version = protocol.Printable(zc.LibraryVersion), protocol.Printable(zc.Version)
+			r.ZeroConf = zcFacts(ep.Port, zc)
+		}
+	} else {
+		// No advert is not no engine: on some networks the mDNS lookup draws
+		// no answer most of the time, so the box itself is asked on the
+		// engines' ports, as the TUI's worker asks it. Without this the
+		// report said "no engine running" beside an open 9095, and an eSDK
+		// update went unseen behind the fact carried from the last sweep.
+		for _, p := range zcPorts {
+			if zc, ok := pr.ProbeZC(ctx, net.JoinHostPort(cfg.Host, strconv.Itoa(p)), zcDirectTimeout); ok {
+				r.ZeroConf = zcFacts(p, zc)
+				break
+			}
 		}
 	}
-	open, debugChecked, err := pr.Ports(ctx, cfg.Host)
+	open, debugChecked, err := pr.Ports(ctx, cfg.Host, pr.Recheck)
 	r.Ports = PortFacts{OK: err == nil, Open: open, DebugChecked: debugChecked}
 	if err != nil {
 		r.Ports.Err = clip(err.Error())
@@ -343,6 +370,11 @@ func Run(ctx context.Context, cfg config.Config, pr Probes) Report {
 		}
 	}
 	return r
+}
+
+// zcFacts is an engine's getInfo answer on port, control-stripped.
+func zcFacts(port int, zc discovery.SpotifyZCInfo) ZCFacts {
+	return ZCFacts{OK: true, Port: port, LibraryVersion: protocol.Printable(zc.LibraryVersion), Version: protocol.Printable(zc.Version)}
 }
 
 // headBundle fills the bundle's size, date and etag from one HEAD request for
@@ -483,6 +515,14 @@ func parseAppIndex(b []byte) VendorAppFacts {
 	return VendorAppFacts{Err: "no rakoit_app entry"}
 }
 
+// Main is the `lp10 sweep` entry point: parses the flags, runs the sweep,
+// prints the report (or the JSON), and saves the new baseline — this sweep
+// merged over the last one, so a fact it could not read keeps its last value
+// and date — unless the run was interrupted, which leaves the previous
+// baseline in place; then says which it did. Returns the exit code: 0; 1 when
+// the box's own inventory is incomplete — the port scan or the tunnel failed
+// (the report still prints, and the baseline still takes what was read); 2 for
+// a bad flag.
 func Main(ctx context.Context, cfg config.Config, args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("lp10 sweep", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -500,7 +540,9 @@ func Main(ctx context.Context, cfg config.Config, args []string, stdout, stderr 
 	fmt.Fprintln(stderr, "lp10 sweep: "+targetNote(ctx, cfg))
 	path := config.SweepPath(cfg)
 	prev := Load(path)
-	r := Run(ctx, cfg, probesFor())
+	pr := probesFor()
+	pr.Recheck = baselineRecheck(prev)
+	r := Run(ctx, cfg, pr)
 	if *asJSON {
 		b, _ := json.MarshalIndent(r, "", "  ")
 		fmt.Fprintln(stdout, string(b))

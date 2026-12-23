@@ -8,6 +8,7 @@
 package tui
 
 import (
+	"cmp"
 	"fmt"
 	"strconv"
 	"strings"
@@ -226,7 +227,9 @@ func (m *model) zcReadout(d protocol.DiagnosticSnapshot, now time.Time) string {
 func (m *model) connectionRows(d protocol.DiagnosticSnapshot, now time.Time) []kv {
 	return presentKVs([]kv{
 		{"tunnel", m.tunnelReadout(d, now)},
-		{"host", m.sty.pens().txt.render(m.cfg.Host)},
+		// the host a later search moved to (a new DHCP lease), else the one
+		// the run started on
+		{"host", m.sty.pens().txt.render(cmp.Or(d.Host, m.cfg.Host))},
 		{"lssdp", m.lssdpReadout(d, now)},
 		{"spotify", m.zcReadout(d, now)},
 	})
@@ -349,7 +352,7 @@ func otaFact(d protocol.DiagnosticSnapshot, now time.Time) string {
 // tunnel's controls); the firmware's device tree declares a Wolfson WM8904 at
 // I2C 0x1a, but nothing answers there.
 var confHardware = []kv{
-	{"dac", "MVSilicon BP10xx MCU · I2S in · tone/EQ/balance on-chip"},
+	{"dac", "MVSilicon BP10xx MCU · I2S in · tone/EQ/balance on chip"},
 	{"line in", "3.5 mm aux · ADC unidentified (WM8904 declared, absent)"},
 	{"line out", "3.5 mm · 1 Vrms (no power amp)"},
 	{"optical", "S/PDIF TOSLINK ≤ 24-bit/192 kHz"},
@@ -361,16 +364,19 @@ var confHardware = []kv{
 type diagSection struct {
 	title string
 	rows  []kv
+	wrap  bool // a value wider than the column goes on under itself, not clipped
 }
 
 // diagSections are the read-out's sections, alphabetical, the empty ones
 // dropped. The connection rows arrive styled; the others are plain text.
 func (m *model) diagSections(d protocol.DiagnosticSnapshot, now time.Time) []diagSection {
 	all := []diagSection{
-		{"audio", m.audioFacts(d)},
-		{"connection", m.connectionRows(d, now)},
-		{"device", m.deviceFacts(d, now)},
-		{"hardware", confHardware},
+		{title: "audio", rows: m.audioFacts(d)},
+		{title: "connection", rows: m.connectionRows(d, now)},
+		{title: "device", rows: m.deviceFacts(d, now)},
+		// The hardware facts are fixed text, read once: they wrap. The live
+		// rows above clip, so a long title never moves the rows under it.
+		{title: "hardware", rows: confHardware, wrap: true},
 	}
 	out := all[:0:0]
 	for _, sec := range all {
@@ -401,7 +407,18 @@ func (m *model) sectionRows(sec diagSection, w int) []string {
 	out := []string{t.pens().dmr.render("─ ") + t.sAcc.Bold(true).Render(sec.title) +
 		t.pens().dmr.render(" "+strings.Repeat("─", fill))}
 	for _, f := range sec.rows {
-		out = append(out, "  "+m.diagRow(f, w-2))
+		room := w - 2 - diagLabelW
+		if !sec.wrap || room < 8 || DispW(f.v) <= room {
+			out = append(out, "  "+m.diagRow(f, w-2))
+			continue
+		}
+		for i, part := range wrapped(t.pens().txt, f.v, room) {
+			label := spaces(diagLabelW)
+			if i == 0 {
+				label = t.pens().dim.render(f.k) + labelGap(f.k, diagLabelW)
+			}
+			out = append(out, "  "+label+part)
+		}
 	}
 	return out
 }
@@ -643,12 +660,17 @@ func (m *model) footerFit(hints []string, fact string, factW, W int) string {
 		return clipStyled(fact, W)
 	}
 	for _, h := range hints {
-		if hw := DispW(h); hw+1+factW <= W {
+		// three columns apart at the least: with one, the keys and the fact
+		// read as one sentence
+		if hw := DispW(h); hw+footerGap+factW <= W {
 			return between(m.sty.pens().dmr.render(h), hw, fact, factW, W)
 		}
 	}
 	return spaces(W-factW) + fact
 }
+
+// footerGap is the least blank run between a footer's keys and its fact.
+const footerGap = 3
 
 // diagLabelW is the dim label column shared by every diagnostics row.
 const diagLabelW = 10

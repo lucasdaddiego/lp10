@@ -53,8 +53,25 @@ func TestTabCyclesTheNumberedViews(t *testing.T) {
 	}
 	m.key(kr('?'))
 	m.key(ke(kTab))
-	if m.view == viewHelp {
-		t.Error("tab from the help page should step into the numbered views")
+	if m.view != viewPlayer {
+		t.Errorf("tab from the help page: view %s, want the first of the numbered views", viewNames[m.view])
+	}
+}
+
+// shift+tab walks the same loop the other way, and from the help page it
+// steps to the last numbered view.
+func TestShiftTabCyclesTheViewsBackwards(t *testing.T) {
+	m, _, _ := makeModel(t)
+	for i, want := range []view{viewDiag, viewEQ, viewSearch, viewPlayer, viewDiag} {
+		m.key(ke(kBackTab))
+		if m.view != want {
+			t.Fatalf("shift+tab %d: view %s, want %s", i+1, viewNames[m.view], viewNames[want])
+		}
+	}
+	m.key(kr('?'))
+	m.key(ke(kBackTab))
+	if m.view != viewDiag {
+		t.Errorf("shift+tab from the help page: view %s, want %s", viewNames[m.view], viewNames[viewDiag])
 	}
 }
 
@@ -148,7 +165,7 @@ func TestTranslateKeys(t *testing.T) {
 		{tea.Key{Code: tea.KeyUp}, kUp},
 		{tea.Key{Code: tea.KeyDown}, kDown},
 		{tea.Key{Code: tea.KeyTab}, kTab},
-		{tea.Key{Code: tea.KeyTab, Mod: tea.ModShift}, kTab}, // v2: shift+tab is KeyTab + ModShift; same step
+		{tea.Key{Code: tea.KeyTab, Mod: tea.ModShift}, kBackTab}, // v2: shift+tab is KeyTab + ModShift
 		{tea.Key{Code: tea.KeySpace, Text: " "}, kRune},
 		{tea.Key{Code: 'a', Mod: tea.ModCtrl}, kCtrl}, // a chord, never text
 		{tea.Key{Code: 'a', Mod: tea.ModAlt}, kOther}, // modified rune: unmapped

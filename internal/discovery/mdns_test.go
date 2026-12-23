@@ -472,6 +472,12 @@ func TestCollectorAcceptsLANAddressesOnly(t *testing.T) {
 	if _, ok := pickLP10(ds, ""); ok {
 		t.Error("a device with a public address only was picked")
 	}
+	// nor is this machine: a loopback A record is no box either
+	c = newCollector()
+	c.add(append(base, rr{name: "Living.local", typ: typeA, ip: net.IPv4(127, 0, 0, 1)}))
+	if d, ok := pickLP10(c.devices(), ""); ok {
+		t.Errorf("a device with a loopback address was picked: %+v", d)
+	}
 	// no A record at all: the SRV target alone (any name, on any network) is
 	// not an address either
 	c = newCollector()
@@ -508,8 +514,11 @@ func TestCollectorAcceptsLANAddressesOnly(t *testing.T) {
 
 func TestLanScoped(t *testing.T) {
 	for ip, want := range map[string]bool{
-		"192.168.1.40": true, "169.254.7.7": true, "127.0.0.1": true, "fd12::1": true, "fe80::1": true,
+		"192.168.1.40": true, "169.254.7.7": true, "fd12::1": true, "fe80::1": true,
 		"203.0.113.9": false, "2001:db8::1": false, "224.0.0.251": false, "0.0.0.0": false,
+		// loopback: a responder claiming it would turn the sweep's scan of
+		// every port on the user's own machine
+		"127.0.0.1": false, "::1": false,
 	} {
 		if got := lanScoped(net.ParseIP(ip)); got != want {
 			t.Errorf("lanScoped(%s) = %v, want %v", ip, got, want)

@@ -330,7 +330,9 @@ func Write(w io.Writer, r Report, prev *Report, now time.Time) {
 	case r.ZeroConf.Port != 0:
 		f("spotify", fmt.Sprintf(":%d advertised · getInfo unanswered", r.ZeroConf.Port))
 	default:
-		f("spotify", "not advertised (no engine running)")
+		// not "no engine": an advert mDNS lost and a getInfo that timed out
+		// look the same from here
+		f("spotify", "no answer (no mDNS advert, no getInfo on "+strings.ReplaceAll(fmtPorts(zcPorts), " ", " or ")+")")
 	}
 	writePorts(f, r.Ports)
 	fmt.Fprintln(w)
@@ -441,12 +443,3 @@ func fmtDur(d time.Duration) string {
 	}
 	return fmt.Sprintf("%dm", m)
 }
-
-// Main is the `lp10 sweep` entry point: parses the flags, runs the sweep,
-// prints the report (or the JSON), and saves the new baseline — this sweep
-// merged over the last one, so a fact it could not read keeps its last value
-// and date — unless the run was interrupted, which leaves the previous
-// baseline in place; then says which it did. Returns the exit code: 0; 1 when
-// the box's own inventory is incomplete — the port scan or the tunnel failed
-// (the report still prints, and the baseline still takes what was read); 2 for
-// a bad flag.

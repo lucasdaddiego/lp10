@@ -358,7 +358,7 @@ func (d *liveBox) answer(frame string) string {
 	return ""
 }
 
-// change applies fn to the device state (a knob turn, the phone app), so the
+// change applies fn to the device state (a touch button, the phone app), so the
 // next STA reply reports it; the test then pushes what the box would.
 func (d *liveBox) change(fn func(d *liveBox)) {
 	d.mu.Lock()

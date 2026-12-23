@@ -14,8 +14,9 @@
 // previous), so Wire only ever sends them on a keypress. The device also
 // pushes some frames on its own (verified live 2026-10-01 on MCU 29): TIT,
 // ART and ALB when the track changes, PLA and VND when playback starts or
-// stops, RAW after a skip. It pushes nothing while a track plays (no ELP over
-// TCP), so the player has no position. The MCU answers ~100 codes; only the
+// stops, RAW after a skip, VOL when the Spotify app sets the level. It pushes
+// no progress while a track plays (no ELP over TCP), so the tunnel carries no
+// position. The MCU answers ~100 codes; only the
 // side-effect-free getters and the actions below are ever sent — several
 // others act blind (WRS wifi-setup, SYS:RESET, DEF:SAV, PMT/COE reboot the
 // box).
@@ -294,7 +295,10 @@ func ParseFrames(buf string) (out []Update, rest string) {
 // parseFrame reads one frame. The value is everything after the FIRST colon,
 // so a title holding a colon arrives whole; a title holding a semicolon is cut
 // there — the device's own framing, which no reader can undo — and its
-// remainder, with no known code in front, is dropped.
+// remainder is a frame like any other: dropped when no known code starts it,
+// parsed when one does ("TIT:Song;VOL:100;" is a title and a VOL update).
+// Nothing here can tell that VOL from the device's own, so the caller must
+// not act on what shares a stream with track text (workers.tunnelReader).
 func parseFrame(frame string) (Update, bool) {
 	code, after, ok0 := strings.Cut(frame, ":")
 	if !ok0 {

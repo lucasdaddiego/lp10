@@ -7,12 +7,15 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -379,5 +382,219 @@ func TestScopeOfTheLogin(t *testing.T) {
 	_, _ = again.Search(context.Background(), "x")
 	if !again.CanRead() || !New(path).CanRead() {
 		t.Error("a refresh lost the scope")
+	}
+}
+
+// What the user does while a refresh is out stands: its answer must not bring
+// back a login that was dropped, nor replace a newer one. The refresh is held
+// at the server until the user's step is done.
+func TestRefreshDoesNotUndoTheUser(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		step func(t *testing.T, c *Client) error
+		// after the step and the refresh: the saved refresh token, the client
+		// ID, and whether the search that started the refresh still went out
+		token, id string
+		searched  bool
+	}{
+		{"logout", func(_ *testing.T, c *Client) error { return c.Logout() }, "", testID, false},
+		{"forget", func(_ *testing.T, c *Client) error { return c.Forget() }, "", "", false},
+		{"client ID", func(_ *testing.T, c *Client) error { return c.SetClientID(strings.Repeat("a", 32)) }, "", strings.Repeat("a", 32), false},
+		{"login", func(t *testing.T, c *Client) error {
+			l, err := c.StartLogin()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := l.Submit(RedirectURI + "?code=C&state=" + l.state); err != nil {
+				t.Fatal(err)
+			}
+			return l.Wait(context.Background())
+		}, "RL", testID, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFake(t)
+			path := filepath.Join(t.TempDir(), "spotify.json")
+			c := f.loggedIn(t, path)
+			asked, release := make(chan struct{}), make(chan struct{})
+			f.token = func(w http.ResponseWriter, v url.Values) {
+				if v.Get("grant_type") == "authorization_code" {
+					io.WriteString(w, `{"access_token":"AL","refresh_token":"RL","expires_in":3600}`)
+					return
+				}
+				close(asked)
+				<-release
+				io.WriteString(w, `{"access_token":"A1","refresh_token":"R1","expires_in":3600}`)
+			}
+			var bearer atomic.Value
+			f.api = func(w http.ResponseWriter, r *http.Request) {
+				bearer.Store(r.Header.Get("Authorization"))
+				io.WriteString(w, `{}`)
+			}
+			done := make(chan error, 1)
+			go func() {
+				_, err := c.Search(context.Background(), "x")
+				done <- err
+			}()
+			<-asked
+			if err := tc.step(t, c); err != nil {
+				t.Fatal(err)
+			}
+			close(release)
+			err := <-done
+			if tc.searched {
+				if err != nil || bearer.Load() != "Bearer AL" {
+					t.Errorf("search = %v with %v, want it sent with the new login's token", err, bearer.Load())
+				}
+			} else if !errors.Is(err, ErrLogin) || bearer.Load() != nil {
+				t.Errorf("search = %v with %v, want it refused unsent", err, bearer.Load())
+			}
+			for _, got := range []*Client{c, New(path)} {
+				if got.saved.RefreshToken != tc.token || got.ClientID() != tc.id {
+					t.Errorf("held %q under %q, want %q under %q", got.saved.RefreshToken, got.ClientID(), tc.token, tc.id)
+				}
+			}
+		})
+	}
+}
+
+// A token the file gained while the one before it was being refused is tried
+// too: the login is ended only right after a look at the file.
+func TestRefusedTokenReadsTheFileAgain(t *testing.T) {
+	f := newFake(t)
+	f.api = func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, `{}`) }
+	path := filepath.Join(t.TempDir(), "spotify.json")
+	c := f.loggedIn(t, path) // holds R0
+	other := f.client(path)
+	_ = other.store(saved{ClientID: testID, RefreshToken: "R8"}, "", time.Time{})
+	var tried []string
+	f.token = func(w http.ResponseWriter, v url.Values) {
+		tried = append(tried, v.Get("refresh_token"))
+		switch v.Get("refresh_token") {
+		case "R8": // the other lp10 refreshes again while this one is refused
+			_ = other.store(saved{ClientID: testID, RefreshToken: "R9"}, "", time.Time{})
+			tokenError(w, "invalid_grant")
+		case "R9":
+			io.WriteString(w, `{"access_token":"A9","expires_in":3600}`)
+		default:
+			tokenError(w, "invalid_grant")
+		}
+	}
+	if _, err := c.Search(context.Background(), "x"); err != nil || !c.LoggedIn() {
+		t.Errorf("Search = %v, logged in %v after trying %v; want R0, R8, R9 and the login kept", err, c.LoggedIn(), tried)
+	}
+	if got := New(path).saved.RefreshToken; got != "R9" {
+		t.Errorf("the file holds %q, want the other run's R9 left in place", got)
+	}
+}
+
+// A busy accounts server is not a failed login: a 429 on a refresh carries
+// its wait like any other, and a 5xx says nothing about the login.
+func TestBusyAccountsServer(t *testing.T) {
+	f := newFake(t)
+	c := f.loggedIn(t, "")
+	f.token = func(w http.ResponseWriter, _ url.Values) {
+		w.Header().Set("Retry-After", "7")
+		w.WriteHeader(http.StatusTooManyRequests)
+	}
+	_, err := c.Search(context.Background(), "x")
+	if wait, ok := errors.AsType[*WaitError](err); !ok || wait.After != 7*time.Second || !c.LoggedIn() {
+		t.Errorf("a 429 on the refresh: %v, logged in %v; want a 7s wait", err, c.LoggedIn())
+	}
+	f.token = func(w http.ResponseWriter, _ url.Values) { w.WriteHeader(http.StatusBadGateway) }
+	if _, err := c.Search(context.Background(), "x"); err == nil || strings.Contains(err.Error(), "login") || !strings.Contains(err.Error(), "HTTP 502") {
+		t.Errorf("a 502 on the refresh: %v, want it worded as a failed request", err)
+	}
+}
+
+// Requests that all find the access token run out share one refresh: Spotify
+// retires a refresh token once used, so a second one would end the login.
+func TestOneRefreshServesEveryWaiter(t *testing.T) {
+	f := newFake(t)
+	c := f.loggedIn(t, "")
+	var refreshes atomic.Int32
+	asked, release := make(chan struct{}), make(chan struct{})
+	f.token = func(w http.ResponseWriter, _ url.Values) {
+		if refreshes.Add(1) == 1 {
+			close(asked)
+		}
+		<-release
+		io.WriteString(w, `{"access_token":"A1","refresh_token":"R1","expires_in":3600}`)
+	}
+	f.api = func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, `{}`) }
+	var wg sync.WaitGroup
+	errs := make(chan error, 8)
+	for range cap(errs) {
+		wg.Go(func() {
+			_, err := c.Search(context.Background(), "x")
+			errs <- err
+		})
+	}
+	<-asked
+	close(release)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Errorf("Search: %v", err)
+		}
+	}
+	if n := refreshes.Load(); n != 1 {
+		t.Errorf("%d refreshes, want one for all", n)
+	}
+}
+
+// A redirect is never followed: it would carry the access token, or on the
+// accounts server the refresh token itself, to wherever it points.
+func TestRedirectIsNotFollowed(t *testing.T) {
+	var followed atomic.Int32
+	elsewhere := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { followed.Add(1) }))
+	defer elsewhere.Close()
+	f := newFake(t)
+	f.api = func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, elsewhere.URL+"/v1/search", http.StatusFound)
+	}
+	c := f.loggedIn(t, "")
+	if _, err := c.Search(context.Background(), "x"); err == nil || !strings.Contains(err.Error(), "HTTP 302") {
+		t.Errorf("a redirected request: %v, want it failed as a 302", err)
+	}
+	c = f.loggedIn(t, "")
+	f.token = func(w http.ResponseWriter, _ url.Values) {
+		w.Header().Set("Location", elsewhere.URL+"/api/token")
+		w.WriteHeader(http.StatusTemporaryRedirect) // a 307 would send the form again
+	}
+	if _, err := c.Search(context.Background(), "x"); err == nil || !c.LoggedIn() {
+		t.Errorf("a redirected refresh: %v, logged in %v", err, c.LoggedIn())
+	}
+	if n := followed.Load(); n != 0 {
+		t.Errorf("%d requests followed a redirect", n)
+	}
+}
+
+// The return address answers only while a login waits: once Wait is back,
+// however it ended, nothing listens there.
+func TestListenerClosesAfterWait(t *testing.T) {
+	c := newFake(t).client("")
+	_ = c.SetClientID(testID)
+	l, err := c.StartLogin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l.srv == nil {
+		t.Skip("no loopback listener on this machine")
+	}
+	back, _ := url.Parse(l.redirect)
+	conn, err := net.Dial("tcp", back.Host)
+	if err != nil {
+		t.Fatalf("the listener is not up during the login: %v", err)
+	}
+	conn.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := l.Wait(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Wait = %v", err)
+	}
+	if conn, err := net.Dial("tcp", back.Host); err == nil {
+		conn.Close()
+		t.Errorf("%s still listens after the login ended", back.Host)
 	}
 }

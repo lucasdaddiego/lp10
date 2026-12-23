@@ -2,6 +2,7 @@ package discovery
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -19,6 +20,14 @@ func spotifyPkt(name, host, ip string, port uint16) []byte {
 	b.addSRV(inst, port, host)
 	b.addA(host, ip)
 	return append([]byte(nil), b.buf...)
+}
+
+// spotifyEndpoints assembles the endpoints in one batch of records, as a
+// query window does reply by reply.
+func spotifyEndpoints(recs []rr) []SpotifyEndpoint {
+	c := newServiceCollector(spotifyService)
+	c.add(recs)
+	return c.endpoints()
 }
 
 func TestSpotifyEndpointsAndPick(t *testing.T) {
@@ -127,9 +136,9 @@ func TestSpotifyEndpointsKeepALabelThatLowercasingShrinks(t *testing.T) {
 
 // A spoofed advertiser must not choose what lp10 GETs. Its SRV target is the
 // request's host when no A record placed it, and the sole-advertiser fallback
-// takes it, so a target that is not a plain host name never becomes an
-// endpoint. ProbeSpotifyZC puts addr only in the URL's host, so an addr that
-// carries a path fails the request instead of fetching that path.
+// takes it — URL syntax and all: the target is not filtered here.
+// ProbeSpotifyZC puts addr only in the URL's host, so an addr that carries a
+// path fails the request instead of fetching that path.
 func TestSpotifyZCTargetCannotChooseTheURL(t *testing.T) {
 	// With an A record the address is the IP: the target never reaches the
 	// URL, and a host name that is merely not ASCII keeps its endpoint.
@@ -318,5 +327,154 @@ func TestSpotifyEndpointPrefersPrivateOverLinkLocal(t *testing.T) {
 		if len(eps) != 1 || eps[0].Addr() != "192.168.1.40:9095" {
 			t.Errorf("endpoints = %+v, want 192.168.1.40:9095", eps)
 		}
+	}
+}
+
+// The getInfo GET goes to LAN addresses only, as the :2018 dial does: a rogue
+// advertiser's public A record is not an endpoint — not by its name either —
+// and it cannot borrow the device's identity by spelling the device's IP as
+// its SRV host name ("192.168.1.34" is four labels to DNS). That name matched
+// the IP-literal host once, and the window ended on it before the real engine
+// had answered.
+func TestSpotifyEndpointsAreLANOnly(t *testing.T) {
+	dev := net.ParseIP("192.168.1.34").To4()
+	spoof := func(a string) []rr {
+		recs, ok := parsePacket(spotifyPkt("X", "192.168.1.34", a, 9999))
+		if !ok {
+			t.Fatal("parsePacket rejected the packet")
+		}
+		return recs
+	}
+	if eps := spotifyEndpoints(spoof("203.0.113.9")); len(eps) != 0 {
+		t.Errorf("a public A record became an endpoint: %+v", eps)
+	}
+	if eps := spotifyEndpoints(spoof("127.0.0.1")); len(eps) != 0 {
+		t.Errorf("a loopback A record became an endpoint: %+v", eps)
+	}
+	// a LAN address under the borrowed name: an endpoint, but not the device
+	eps := spotifyEndpoints(spoof("192.168.1.66"))
+	if len(eps) != 1 {
+		t.Fatalf("endpoints = %+v, want the one advertiser", eps)
+	}
+	if e, ok := matchSpotify(eps, "192.168.1.34", dev); ok {
+		t.Errorf("an SRV host spelling the device's IP matched it: %+v", e)
+	}
+	if e, ok := pickSpotify(eps, "192.168.1.34", dev); ok {
+		t.Errorf("…and was taken as the sole advertiser, though its address places it elsewhere: %+v", e)
+	}
+	// a public address beside a LAN one: the LAN one is the endpoint's
+	eps = spotifyEndpoints([]rr{
+		{name: spotifyService, typ: typePTR, target: "Living." + spotifyService},
+		{name: "Living." + spotifyService, typ: typeSRV, target: "Living.local", port: 9095},
+		{name: "Living.local", typ: typeA, ip: net.IPv4(203, 0, 113, 9)},
+		{name: "Living.local", typ: typeA, ip: net.IPv4(192, 168, 1, 34)},
+	})
+	if e, ok := matchSpotify(eps, "192.168.1.34", dev); !ok || e.Addr() != "192.168.1.34:9095" {
+		t.Errorf("a public A record ahead of the LAN one: %+v %v (of %+v)", e, ok, eps)
+	}
+}
+
+// A box on Ethernet and Wi-Fi at once advertises both addresses. The device
+// may be known by either — LP10_HOST, or the LSSDP fallback's reply source —
+// and the endpoint is its engine whichever it is: kept as one address, the
+// second never matched, and "placed elsewhere" then refused the sole
+// advertiser too. The GET goes to the address that matched.
+func TestSpotifyEndpointMatchesAnyOfItsAddresses(t *testing.T) {
+	const inst = "Living._spotify-connect._tcp.local"
+	eps := spotifyEndpoints([]rr{
+		{name: spotifyService, typ: typePTR, target: inst},
+		{name: inst, typ: typeSRV, target: "Living.local", port: 9095},
+		{name: "Living.local", typ: typeA, ip: net.IPv4(192, 168, 1, 50)}, // eth0
+		{name: "Living.local", typ: typeA, ip: net.IPv4(192, 168, 1, 34)}, // wlan0
+	})
+	if len(eps) != 1 || eps[0].Addr() != "192.168.1.50:9095" {
+		t.Fatalf("endpoints = %+v, want one, at its first address until matched", eps)
+	}
+	for _, ip := range []string{"192.168.1.50", "192.168.1.34"} {
+		if e, ok := pickSpotify(eps, ip, net.ParseIP(ip).To4()); !ok || e.Addr() != ip+":9095" {
+			t.Errorf("device at %s: %+v %v, want its engine at that address", ip, e, ok)
+		}
+	}
+	if e, ok := pickSpotify(eps, "192.168.1.99", net.ParseIP("192.168.1.99").To4()); ok {
+		t.Errorf("a device at neither address took the endpoint: %+v", e)
+	}
+}
+
+// A query window keeps what it learnt, not the records: the box answers every
+// resend with the same packet, and a flood of distinct answers stops being
+// kept at the bound — every reply is followed by a pass over what is held, so
+// unbounded that pass cost more with each one. What was learnt before the
+// flood stays.
+func TestCollectorIsBounded(t *testing.T) {
+	c := newServiceCollector(spotifyService)
+	box, ok := parsePacket(spotifyPkt("Living", "Living.local", "192.168.0.13", 9095))
+	if !ok {
+		t.Fatal("parsePacket rejected the packet")
+	}
+	for range 3 {
+		c.add(box)
+	}
+	if len(c.instances) != 1 || len(c.srv) != 1 || len(c.a["living.local"]) != 1 {
+		t.Fatalf("three identical answers kept as %d instances, %d SRVs, %d addresses; want one of each",
+			len(c.instances), len(c.srv), len(c.a["living.local"]))
+	}
+	for i := range 4 * maxCollected {
+		name := fmt.Sprintf("flood%d", i)
+		inst := name + "." + spotifyService
+		c.add([]rr{
+			{name: spotifyService, typ: typePTR, target: inst},
+			{name: inst, typ: typeSRV, target: name + ".local", port: 9095},
+			{name: inst, typ: typeTXT, txt: []string{"am=LP10", fmt.Sprintf("k%d=v", i)}},
+			{name: name + ".local", typ: typeA, ip: net.IPv4(10, 0, byte(i>>8), byte(i))},
+			{name: "living.local", typ: typeA, ip: net.IPv4(10, 1, byte(i>>8), byte(i))},
+		})
+	}
+	if len(c.instances) > maxCollected || len(c.srv) > maxCollected || len(c.model) > maxCollected ||
+		len(c.a) > maxCollected || len(c.a["living.local"]) > maxHostAddrs {
+		t.Errorf("a flood kept %d instances, %d SRVs, %d models, %d hosts, %d addresses of one host; bounds %d and %d",
+			len(c.instances), len(c.srv), len(c.model), len(c.a), len(c.a["living.local"]), maxCollected, maxHostAddrs)
+	}
+	if len(c.endpoints()) > maxCollected {
+		t.Errorf("%d endpoints out of a bounded window", len(c.endpoints()))
+	}
+	if e, ok := matchSpotify(c.endpoints(), "Living.local", net.IPv4(192, 168, 0, 13)); !ok || e.Name != "Living" {
+		t.Errorf("the box, heard before the flood: %+v %v", e, ok)
+	}
+}
+
+// Matched tells a positive match from the sole-advertiser fallback, and an A
+// record tells nothing about it: the caller takes the box's Spotify device ID
+// only from a matched endpoint, and songs go to that ID.
+func TestSpotifyEndpointMatched(t *testing.T) {
+	const inst = "Kitchen._spotify-connect._tcp.local"
+	withA := spotifyEndpoints([]rr{
+		{name: spotifyService, typ: typePTR, target: inst},
+		{name: inst, typ: typeSRV, target: "Kitchen.local", port: 9095},
+		{name: "Kitchen.local", typ: typeA, ip: net.IPv4(192, 168, 1, 77)},
+	})
+	noA := spotifyEndpoints([]rr{
+		{name: spotifyService, typ: typePTR, target: "Living." + spotifyService},
+		{name: "Living." + spotifyService, typ: typeSRV, target: "Living.local", port: 9095},
+	})
+	if len(withA) != 1 || len(noA) != 1 || len(withA[0].IP) == 0 || len(noA[0].IP) != 0 {
+		t.Fatalf("endpoints = %+v and %+v, want one with an address and one without", withA, noA)
+	}
+	// An IPv6-literal host resolves to no IPv4 and names no SRV host: nothing
+	// can place the neighbour's speaker, so it is taken as the sole advertiser
+	// — with its A record, and unmatched.
+	if e, ok := pickSpotify(withA, "fd00::34", nil); !ok || e.Matched || len(e.IP) == 0 {
+		t.Errorf("the sole advertiser for an IPv6 host = %+v %v, want it taken, with its address, unmatched", e, ok)
+	}
+	// Matched by its SRV name with no A record in the answer: the box.
+	if e, ok := pickSpotify(noA, "living.local", nil); !ok || !e.Matched || len(e.IP) != 0 {
+		t.Errorf("a name match without an A record = %+v %v, want it matched", e, ok)
+	}
+	// Matched by address.
+	if e, ok := pickSpotify(withA, "192.168.1.77", net.IPv4(192, 168, 1, 77)); !ok || !e.Matched {
+		t.Errorf("an address match = %+v %v, want it matched", e, ok)
+	}
+	// The fallback without an address is unmatched too.
+	if e, ok := pickSpotify(noA, "192.168.1.34", net.IPv4(192, 168, 1, 34)); !ok || e.Matched {
+		t.Errorf("the sole advertiser without an address = %+v %v, want it taken, unmatched", e, ok)
 	}
 }

@@ -67,6 +67,7 @@ func hermeticEnv(root, tunnelAddr string) []string {
 		"LP10_LSSDP_HOST=",
 		"LP10_ZC_ADDR=",
 		"LP10_OTA_URL=",
+		"LP10_MEDIAKEYS=", // the tap is system-wide: a test run must not take the keys
 		"LP10_STATE_DIR=" + filepath.Join(root, "state"),
 		"XDG_CONFIG_HOME=" + filepath.Join(root, "config"),
 	}
@@ -356,9 +357,24 @@ func tail(s string) string {
 	return s
 }
 
-// crashed reports a Go panic or fatal error in the output.
+// crashed reports a Go panic, fatal error or data race in the output.
 func crashed(out string) bool {
-	return strings.Contains(out, "panic:") || strings.Contains(out, "goroutine ") || strings.Contains(out, "fatal error:")
+	return strings.Contains(out, "panic:") || strings.Contains(out, "goroutine ") || strings.Contains(out, "fatal error:") ||
+		strings.Contains(out, "WARNING: DATA RACE")
+}
+
+// restored checks that the run left the terminal as it found it: the last
+// thing it did with the alternate screen was to leave it. Call it after
+// waitExit, on every way out — a quit, Ctrl-C and a signal alike.
+func (s *session) restored(t *testing.T) {
+	t.Helper()
+	out := s.output(0)
+	if crashed(out) {
+		t.Errorf("crash in output:\n%s", tail(out))
+	}
+	if i, j := strings.LastIndex(out, "\x1b[?1049h"), strings.LastIndex(out, "\x1b[?1049l"); i < 0 || j < i {
+		t.Errorf("the alternate screen was not left on exit (enter at %d, leave at %d)", i, j)
+	}
 }
 
 // The happy path: the binary paints its frame with the device name, dials the
@@ -410,20 +426,15 @@ func TestHappyPath(t *testing.T) {
 	if code := s.waitExit(t); code != 0 {
 		t.Errorf("exit code = %d, want 0", code)
 	}
-	out := s.output(0)
-	if crashed(out) {
-		t.Errorf("crash in output:\n%s", out)
-	}
-	if i, j := strings.LastIndex(out, "\x1b[?1049h"), strings.LastIndex(out, "\x1b[?1049l"); j < 0 || j < i {
-		t.Errorf("the alternate screen was not left on quit (enter at %d, leave at %d)", i, j)
-	}
-	if !strings.Contains(out, "\x1b]0;\x07") {
+	s.restored(t)
+	if !strings.Contains(s.output(0), "\x1b]0;\x07") {
 		t.Error("the window title was not reset on quit")
 	}
 }
 
 // Ctrl-C as a key (the pty is raw, so it reaches the TUI as a byte, not a
-// signal) quits with the shell's code for an interrupt.
+// signal) quits with the shell's code for an interrupt, and leaves the
+// alternate screen on the way.
 func TestCtrlCExits130(t *testing.T) {
 	t.Parallel()
 	s := boot(t, "")
@@ -431,12 +442,13 @@ func TestCtrlCExits130(t *testing.T) {
 	if code := s.waitExit(t); code != 130 {
 		t.Errorf("exit code = %d, want 130 on Ctrl-C", code)
 	}
+	s.restored(t)
 }
 
 // SIGTERM ends the run through Run's own teardown, not a bare exit: the
-// terminal title is reset (Run writes it after the workers close), and the
-// runtime's Close persisted the snapshot with the device's own values — the
-// fake's volume 44 and EQ, which no default carries.
+// alternate screen is left, the terminal title is reset (Run writes it after
+// the workers close), and the runtime's Close persisted the snapshot with the
+// device's own values — the fake's volume 44 and EQ, which no default carries.
 func TestSigtermExits143AndCleansUp(t *testing.T) {
 	t.Parallel()
 	s := boot(t, "")
@@ -447,6 +459,7 @@ func TestSigtermExits143AndCleansUp(t *testing.T) {
 	if code := s.waitExit(t); code != 143 {
 		t.Errorf("exit code = %d, want 143 on SIGTERM", code)
 	}
+	s.restored(t)
 	if !strings.Contains(s.output(0), "\x1b]0;\x07") {
 		t.Error("Run's terminal-title reset did not run on SIGTERM")
 	}

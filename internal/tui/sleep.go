@@ -25,6 +25,14 @@ var sleepPresets = []int{15, 30, 45, 60, 90}
 // would stop the next morning's playback, hours after anyone wanted it.
 const sleepLate = 10 * time.Minute
 
+// wall is t without its monotonic reading, so the timer goes by the clock on
+// the wall. Go compares two times by the monotonic clock when both carry it,
+// and on macOS that clock stands still while the machine sleeps: a 30-minute
+// timer armed before the lid closed for the night would count on from where
+// it was in the morning, and pause the room then. By the wall clock the same
+// timer is hours late on wake, which sleepLate cancels.
+func wall(t time.Time) time.Time { return t.Round(0) }
+
 // sleepCycle arms the next preset: off -> 15 -> 30 -> 45 -> 60 -> 90 -> off. A
 // re-arm restarts the countdown from now, so "s s" is a fresh 30 minutes, not
 // 30 minus the seconds already spent at 15.
@@ -38,7 +46,7 @@ func (m *model) sleepCycle(now time.Time) {
 		m.sleepCancel()
 		return
 	}
-	m.sleepAt = now.Add(time.Duration(sleepPresets[m.sleepPreset]) * time.Minute)
+	m.sleepAt = wall(now).Add(time.Duration(sleepPresets[m.sleepPreset]) * time.Minute)
 }
 
 // sleepCancel disarms the timer (idempotent).
@@ -68,6 +76,7 @@ func (m *model) sleepCancel() {
 // reconnect more than sleepLate past the deadline cancels the timer instead
 // of pausing, and says so.
 func (m *model) sleepFire(now time.Time, s protocol.Snapshot) {
+	now = wall(now)
 	if m.sleepAt.IsZero() || now.Before(m.sleepAt) {
 		return
 	}
@@ -98,7 +107,7 @@ func (m *model) sleepLabel(now time.Time) (label string, final bool) {
 	if m.sleepAt.IsZero() {
 		return "", false
 	}
-	left := max(m.sleepAt.Sub(now), 0)
+	left := max(m.sleepAt.Sub(wall(now)), 0)
 	secs := int((left + time.Second - 1) / time.Second)
 	if secs < 60 {
 		return GL["sleep"] + " " + strconv.Itoa(secs) + "s", true

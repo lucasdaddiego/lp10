@@ -127,8 +127,8 @@ func (m *model) volumeNotice(value int) {
 //
 // And the tunnel must be up. While it is down the keys are refused like the
 // equalizer's: the write would wait in the queue until the worker dropped it
-// (CommandDeadline), two ↑ would show "volume 44%" and move the rail, and
-// the rail would snap back on reconnect.
+// (CommandDeadline), two ↑ would show "volume 44%" and move the meter, and
+// the meter would snap back on reconnect.
 func (m *model) volumeWritable() bool {
 	s := m.st.Snap()
 	switch {
@@ -184,7 +184,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	next, cmd := m.dispatch(msg)
 	if m.kittyTx != "" { // drawn by the last View: the cells wait for the image
 		cmd = tea.Batch(tea.Raw(m.kittyTx), cmd)
-		m.kittyTx = ""
+		m.kittyTx, m.kittySent = "", true
 	}
 	if len(m.pending) > 0 {
 		cmd = tea.Batch(append(m.pending, cmd)...)
@@ -201,6 +201,7 @@ func (m *model) dispatch(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.rows, m.cols = msg.Height, msg.Width
 		m.cellW, m.cellH = cellPixelSize() // window px changed; re-square the art box
+		m.resizedAt = time.Now()
 		return m, nil
 	case tea.BackgroundColorMsg:
 		dark := msg.IsDark()
@@ -253,6 +254,9 @@ func (m *model) dispatch(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case seekDoneMsg:
 		m.failNotice(requestError(msg.err), "")
+		// Only now has Spotify taken the seek (or refused it): a look sent
+		// with the request could come back with the place from before it.
+		m.pollSoon(time.Now())
 		return m, nil
 	case searchDoneMsg, playDoneMsg, queueDoneMsg, loginDoneMsg:
 		m.searchMsg(msg)

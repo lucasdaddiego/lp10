@@ -30,13 +30,19 @@ const (
 	maxArtPixels = 16 << 20
 )
 
+// ErrNoCover marks an answer that is final: the address has no image lp10
+// can draw — not https, refused by the server, too large, not an image. Asking
+// again would end the same way. Every other error from Get is the network's
+// (no route, a timeout, a server fault), and a later try may succeed.
+var ErrNoCover = errors.New("art: no cover")
+
 // client fetches covers. The URL comes from Spotify's API over TLS, and only
 // https is followed.
 var client = &http.Client{
 	Timeout: 20 * time.Second,
 	CheckRedirect: func(r *http.Request, via []*http.Request) error {
 		if r.URL.Scheme != "https" || len(via) > 3 {
-			return errors.New("art: refused redirect")
+			return fmt.Errorf("%w: refused redirect", ErrNoCover)
 		}
 		return nil
 	},
@@ -45,7 +51,7 @@ var client = &http.Client{
 // Get fetches and decodes the cover at an https URL.
 func Get(ctx context.Context, url string) (image.Image, error) {
 	if !strings.HasPrefix(url, "https://") {
-		return nil, errors.New("art: not an https address")
+		return nil, fmt.Errorf("%w: not an https address", ErrNoCover)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
@@ -56,15 +62,18 @@ func Get(ctx context.Context, url string) (image.Image, error) {
 		return nil, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("art: HTTP %d", resp.StatusCode)
+	switch c := resp.StatusCode; {
+	case c >= 500, c == http.StatusRequestTimeout, c == http.StatusTooManyRequests:
+		return nil, fmt.Errorf("art: HTTP %d", c) // the server's trouble, not the address's
+	case c != http.StatusOK:
+		return nil, fmt.Errorf("%w: HTTP %d", ErrNoCover, c)
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxArtBytes+1))
 	if err != nil {
 		return nil, err
 	}
 	if len(raw) > maxArtBytes {
-		return nil, errors.New("art: cover too large")
+		return nil, fmt.Errorf("%w: too large", ErrNoCover)
 	}
 	return decode(raw)
 }
@@ -74,15 +83,15 @@ func Get(ctx context.Context, url string) (image.Image, error) {
 func decode(raw []byte) (image.Image, error) {
 	cfg, _, err := image.DecodeConfig(bytes.NewReader(raw))
 	if err != nil {
-		return nil, fmt.Errorf("art: %w", err)
+		return nil, fmt.Errorf("%w: %w", ErrNoCover, err)
 	}
 	// By division, so hostile dimensions cannot overflow before the check.
 	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > maxArtPixels/cfg.Height {
-		return nil, fmt.Errorf("art: %dx%d is out of bounds", cfg.Width, cfg.Height)
+		return nil, fmt.Errorf("%w: %dx%d is out of bounds", ErrNoCover, cfg.Width, cfg.Height)
 	}
 	img, _, err := image.Decode(bytes.NewReader(raw))
 	if err != nil {
-		return nil, fmt.Errorf("art: %w", err)
+		return nil, fmt.Errorf("%w: %w", ErrNoCover, err)
 	}
 	return rgbaOf(img), nil
 }

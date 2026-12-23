@@ -62,6 +62,53 @@ func TestKittyImageStructure(t *testing.T) {
 	}
 }
 
+// A payload over one chunk goes out in pieces: every control key on the first
+// alone, m=1 on each piece but the last, no piece over the protocol's 4096
+// bytes of base64, and the pieces put together are the payload.
+func TestKittyTransmitChunks(t *testing.T) {
+	payload := make([]byte, 2*3072+100)
+	for i := range payload {
+		payload[i] = byte(i * 7)
+	}
+	pieces := strings.Split(strings.TrimSuffix(kittyTransmit(1981, 12, 6, payload), "\x1b\\"), "\x1b\\")
+	if len(pieces) != 3 {
+		t.Fatalf("%d pieces, want 3", len(pieces))
+	}
+	var joined strings.Builder
+	for i, p := range pieces {
+		keys, data, ok := strings.Cut(strings.TrimPrefix(p, "\x1b_G"), ";")
+		if !ok || !strings.HasPrefix(p, "\x1b_G") {
+			t.Fatalf("piece %d is not an APC with keys and data: %q", i, p[:min(len(p), 40)])
+		}
+		want, size := "m=1", 4096
+		switch i {
+		case 0:
+			want = "a=T,U=1,i=1981,f=100,c=12,r=6,q=2,m=1"
+		case len(pieces) - 1:
+			want, size = "m=0", base64.StdEncoding.EncodedLen(100)
+		}
+		if keys != want || len(data) != size {
+			t.Errorf("piece %d: keys %q with %d bytes, want %q with %d", i, keys, len(data), want, size)
+		}
+		joined.WriteString(data)
+	}
+	if raw, err := base64.StdEncoding.DecodeString(joined.String()); err != nil || !bytes.Equal(raw, payload) {
+		t.Errorf("the pieces do not make the payload (%v)", err)
+	}
+	// one that fits goes whole, and says it is the last
+	if one := kittyTransmit(7, 2, 2, payload[:3072]); strings.Count(one, "\x1b_G") != 1 || !strings.Contains(one, ",m=0;") {
+		t.Errorf("a payload of one chunk: %q…", one[:60])
+	}
+}
+
+// On the way out the image is deleted, pixels and all, under the id it was
+// sent with.
+func TestKittyDelete(t *testing.T) {
+	if got, want := KittyDelete(1981), "\x1b_Ga=d,d=I,i=1981,q=2\x1b\\"; got != want {
+		t.Errorf("KittyDelete = %q, want %q", got, want)
+	}
+}
+
 func TestKittyImagePayloadIsPNG(t *testing.T) {
 	transmit, _ := KittyImage(solid(8, 8, color.RGBA{10, 20, 30, 255}), 4, 4, 1, 0, 0)
 	raw, err := base64.StdEncoding.DecodeString(extractKittyPayload(transmit))

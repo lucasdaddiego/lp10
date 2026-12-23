@@ -132,8 +132,11 @@ func TestZCWorkerNotAdvertised(t *testing.T) {
 }
 
 // The device ID is where songs are sent, so it is recorded only from an
-// endpoint matched to the box by address; the sole-advertiser fallback, with
-// no address, may be someone else's speaker.
+// endpoint the lookup matched to the box (discovery's Matched) — not from the
+// sole advertiser it falls back to, which may be someone else's speaker. An A
+// record says nothing either way: the fallback for a host nothing can be
+// compared against (an IPv6 literal resolves to no IPv4 and names no SRV
+// host) can carry one, and the box matched by its name can carry none.
 func TestZCWorkerTakesTheDeviceIDOnlyFromTheBox(t *testing.T) {
 	t.Parallel()
 	srv, _ := zcServer(t, `{"status":101,"statusString":"OK","deviceID":"abc123"}`)
@@ -142,10 +145,21 @@ func TestZCWorkerTakesTheDeviceIDOnlyFromTheBox(t *testing.T) {
 		ep   discovery.SpotifyEndpoint
 		want string
 	}{
-		"198.51.100.21": {discovery.SpotifyEndpoint{Host: "Living.local", Port: atoiOrZero(port), IP: net.ParseIP(ip)}, "abc123"},
+		// matched by address
+		"198.51.100.21": {discovery.SpotifyEndpoint{Host: "Living.local", Port: atoiOrZero(port), IP: net.ParseIP(ip), Matched: true}, "abc123"},
+		// the sole advertiser, no address
 		"198.51.100.22": {discovery.SpotifyEndpoint{Host: ip, Port: atoiOrZero(port)}, ""},
+		// the sole advertiser of an IPv6-literal host: a foreign speaker with an A record
+		"2001:db8::34": {discovery.SpotifyEndpoint{Host: "Kitchen.local", Port: atoiOrZero(port), IP: net.ParseIP(ip)}, ""},
+		// matched by name, no A record in the answer (the GET goes to the SRV host)
+		"198.51.100.24": {discovery.SpotifyEndpoint{Host: ip, Port: atoiOrZero(port), Matched: true}, "abc123"},
 	} {
-		advertiseZC(t, host, func(string, net.IP) (discovery.SpotifyEndpoint, bool) { return tc.ep, true })
+		advertiseZC(t, host, func(_ string, resolved net.IP) (discovery.SpotifyEndpoint, bool) {
+			if host == "2001:db8::34" && resolved != nil {
+				t.Errorf("an IPv6 host resolved to %v, want no IPv4 to match by", resolved)
+			}
+			return tc.ep, true
+		})
 		d := runZC(t, config.Config{Host: host}, func(d protocol.DiagnosticSnapshot) bool { return d.SpotifyZC != nil })
 		if d.SpotifyZC == nil || d.SpotifyZC.DeviceID != tc.want {
 			t.Errorf("%s: %+v, want device ID %q", host, d.SpotifyZC, tc.want)

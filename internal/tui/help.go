@@ -11,12 +11,13 @@ var helpGroups = []struct {
 }{
 	{"views", [][2]string{
 		{"1 · 2 · 3 · 4", "playing · search · sound · system"},
-		{"tab", "next view"},
+		{"tab · shift+tab", "next · previous view"},
 		{"esc", "back to the player (q does the same, then quits from the player)"},
 		{"?", "this page · e i open sound and system, and close them again"},
 	}},
 	{"playing", [][2]string{
 		{"space", "play / pause"},
+		{"enter", "play / pause too, on the player"},
 		{"n · p", "next · previous track"},
 		{"↑↓ · + −", "volume"},
 		{"m", "mute (in the device: the level stays where it is)"},
@@ -39,12 +40,17 @@ var helpGroups = []struct {
 		{"ctrl+n", "put the selected song next in the queue"},
 		{"↑↓", "select a song"},
 		{"ctrl+u · ctrl+l", "clear the text · log out of Spotify"},
+		{"c", "on the login page: change the client ID · copy the link once the login has started"},
 	}},
 	{"everywhere", [][2]string{
 		{"playback keys", "work from every view that does not use the letter (search: all are text)"},
 		{"q", "quit, from the player"},
 	}},
 }
+
+// helpKeyW is the column the keys print in; the meanings start after it,
+// two columns clear of the widest key ("tab · shift+tab").
+const helpKeyW = 17
 
 // renderHelp draws the help page into the body. The page is taller than a
 // standard 80×24 terminal, so it scrolls the way the diagnostics do — ↑↓ by a
@@ -58,9 +64,17 @@ func (m *model) renderHelp(W int) []string {
 			content = append(content, "")
 		}
 		content = append(content, m.sectionHead(g.title, W))
+		// A meaning wider than its column wraps under itself: the page
+		// scrolls, so a second row costs nothing, and a row cut short lost
+		// the half of the sentence that said when the key applies.
 		for _, k := range g.keys {
-			key := t.bri.render(padDisp(k[0], 16))
-			content = append(content, clipStyled(key+t.dmr.render(k[1]), W))
+			for j, row := range wrapped(t.dmr, k[1], max(W-helpKeyW, 8)) {
+				key := spaces(helpKeyW)
+				if j == 0 {
+					key = t.bri.render(padDisp(k[0], helpKeyW))
+				}
+				content = append(content, clipStyled(key+row, W))
+			}
 		}
 	}
 	foot := "esc · q · ? back to the player"

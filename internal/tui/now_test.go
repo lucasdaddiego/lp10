@@ -18,6 +18,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/colorprofile"
 
+	"github.com/lucasdaddiego/lp10/internal/artwork"
 	"github.com/lucasdaddiego/lp10/internal/protocol"
 	"github.com/lucasdaddiego/lp10/internal/spotify"
 )
@@ -38,7 +39,7 @@ func nowModel(t *testing.T) (*model, *protocol.State, *fakeSpotify) {
 	old := getCover
 	getCover = func(_ context.Context, url string) (image.Image, error) {
 		if url == "https://covers/X" {
-			return nil, errors.New("gone")
+			return nil, fmt.Errorf("%w: HTTP 404", artwork.ErrNoCover)
 		}
 		img := image.NewRGBA(image.Rect(0, 0, 64, 64))
 		draw.Draw(img, img.Bounds(), image.NewUniform(color.RGBA{200, 30, 30, 255}), image.Point{}, draw.Src)
@@ -251,11 +252,31 @@ func TestNowHonoursTheRateLimit(t *testing.T) {
 	}
 }
 
-// A cover that cannot be had leaves the pattern, and is not asked for again.
+// countCovers counts the cover fetches of a test, and fails them all with
+// fault while it is set.
+func countCovers(t *testing.T) (asked *int, fault *error) {
+	t.Helper()
+	inner := getCover
+	asked, fault = new(int), new(error)
+	getCover = func(ctx context.Context, url string) (image.Image, error) {
+		*asked++
+		if *fault != nil {
+			return nil, *fault
+		}
+		return inner(ctx, url)
+	}
+	t.Cleanup(func() { getCover = inner })
+	return asked, fault
+}
+
+// A cover the server refuses leaves the pattern, and is not asked for again:
+// not on the next tick, and not after the next look either.
 func TestMissingCoverKeepsThePattern(t *testing.T) {
 	m, _, f := nowModel(t)
+	asked, _ := countCovers(t)
 	f.player = playerJSON(testDevice, apiSong("X", "Song"), true, 0)
-	now := look(m, time.Now())
+	base := time.Now()
+	now := look(m, base)
 	render(t, m)
 	if !m.motifLive || m.albumTint() != nil {
 		t.Error("with no cover the pattern should stay")
@@ -263,6 +284,191 @@ func TestMissingCoverKeepsThePattern(t *testing.T) {
 	m.nowTick(m.st.Snap(), now.Add(time.Second))
 	if len(m.pending) != 0 {
 		t.Error("the missing cover was asked for again")
+	}
+	looks := f.looks
+	tick(m, base.Add(pollPlaying+time.Second))
+	if f.looks != looks+1 || *asked != 1 {
+		t.Errorf("after the next look: %d looks, cover asked for %d times, want 1 and 1", f.looks-looks, *asked)
+	}
+}
+
+// A cover the network kept away is another matter: the next look that
+// Spotify answers asks for it again. Not every tick: that would hammer a link
+// that is down.
+func TestCoverIsAskedForAgainAfterANetworkFault(t *testing.T) {
+	m, _, f := nowModel(t)
+	asked, fault := countCovers(t)
+	*fault = errors.New("dial tcp: no route to host")
+	f.player = playerJSON(testDevice, apiSong("A", "Song"), true, 0)
+	base := time.Now()
+	look(m, base)
+	if *asked != 1 || m.now.cover != nil {
+		t.Fatalf("first try: asked %d times, cover %v", *asked, m.now.cover)
+	}
+	for i := range 20 {
+		tick(m, base.Add(time.Second+time.Duration(i)*logicInterval))
+	}
+	if *asked != 1 {
+		t.Errorf("asked %d times between two looks, want 1", *asked)
+	}
+	*fault = nil
+	tick(m, base.Add(pollPlaying+time.Second))
+	if *asked != 2 || m.now.cover == nil {
+		t.Errorf("after the next look: asked %d times, cover %v; want a second try that brings it", *asked, m.now.cover)
+	}
+	render(t, m)
+	if m.motifLive {
+		t.Error("the cover that came on the second try should be drawn")
+	}
+}
+
+// heldLook sends the look that is due at now and keeps its answer back: the
+// request is out, and the user acts before Spotify answers.
+func heldLook(t *testing.T, m *model, now time.Time) []tea.Cmd {
+	t.Helper()
+	m.nowTick(m.st.Snap(), now)
+	held := m.pending
+	m.pending = nil
+	if len(held) != 1 || !m.now.busy {
+		t.Fatalf("want one look out, have %d requests (busy %v)", len(held), m.now.busy)
+	}
+	return held
+}
+
+func answer(m *model, held []tea.Cmd) {
+	for _, c := range held {
+		settle(m, c)
+	}
+}
+
+// A look is out when → is pressed. Its answer has the place from before the
+// press: taken, it would be the place the seek is sent to, and the press
+// would move nothing.
+func TestSeekOutlivesALookInFlight(t *testing.T) {
+	m, _, f := nowModel(t)
+	f.player = playerJSON(testDevice, apiSong("A", "Song"), true, 60000)
+	base := time.Now()
+	look(m, base)
+	held := heldLook(t, m, base.Add(pollPlaying+time.Second))
+	for range 3 {
+		m.key(ke(kRight))
+	}
+	answer(m, held)
+	if got := m.now.position(time.Now()); got < 89*time.Second || got > 92*time.Second {
+		t.Errorf("the late answer moved the screen to %v, want about 1:30", got)
+	}
+	tick(m, time.Now().Add(seekSettle+50*time.Millisecond))
+	if got := f.took(&f.seeks); len(got) != 1 || !strings.HasPrefix(got[0], testDevice+" 9") || len(got[0]) != len(testDevice)+6 {
+		t.Errorf("seeks = %v, want one to about 90 s", got)
+	}
+	// Spotify has the seek now, and not before: that is when the next look
+	// is asked for, so it cannot come back with the old place.
+	if d := time.Until(m.now.due); m.now.due.IsZero() || d > pollSettle {
+		t.Errorf("after the seek's answer the next look is due in %v, want within %v", d, pollSettle)
+	}
+}
+
+// The same for p, which restarts the song with no news on the tunnel: the
+// answer of a look that was out says 2:30, and without the look that follows
+// the press the screen would count on from there for ten seconds.
+func TestPrevOutlivesALookInFlight(t *testing.T) {
+	m, _, f := nowModel(t)
+	f.player = playerJSON(testDevice, apiSong("A", "Song"), true, 150000)
+	base := time.Now()
+	look(m, base)
+	held := heldLook(t, m, base.Add(pollPlaying+time.Second))
+	f.player = playerJSON(testDevice, apiSong("A", "Song"), true, 155000) // what the look in flight will say
+	m.do("prev")
+	answer(m, held)
+	if m.now.pb.Position != 150*time.Second {
+		t.Errorf("the answer from before the press was taken: position %v", m.now.pb.Position)
+	}
+	if d := time.Until(m.now.due); m.now.due.IsZero() || d > pollSettle {
+		t.Errorf("the look after the press is due in %v, want within %v", d, pollSettle)
+	}
+	f.player = playerJSON(testDevice, apiSong("A", "Song"), true, 1000) // restarted
+	tick(m, time.Now().Add(pollSettle))
+	if got := m.now.pb.Position; got != time.Second {
+		t.Errorf("after the look: position %v, want the restarted song's", got)
+	}
+}
+
+// And for ctrl+n: the list a look in flight brings was read before the song
+// was queued.
+func TestQueueOutlivesALookInFlight(t *testing.T) {
+	m, _, f := nowModel(t)
+	f.player = playerJSON(testDevice, apiSong("A", "Song"), true, 0)
+	base := time.Now()
+	look(m, base)
+	held := heldLook(t, m, base.Add(pollPlaying+time.Second))
+	f.next = apiSong("B", "Stale")
+	m.Update(queueDoneMsg{track: spotify.Track{Name: "Queued"}})
+	answer(m, held)
+	if len(m.now.next) != 0 {
+		t.Errorf("the list from before the queueing was taken: %v", m.now.next)
+	}
+	f.next = apiSong("Q", "Queued") + "," + apiSong("B", "Stale")
+	tick(m, time.Now().Add(pollSettle))
+	if len(m.now.next) != 2 || m.now.next[0].Name != "Queued" {
+		t.Errorf("after the look: next = %v, want the queued song first", m.now.next)
+	}
+}
+
+// The phone can change what comes next at any time, and nothing says so. The
+// list is read again when it is nextFor old, not with every look.
+func TestUpNextIsReadAgain(t *testing.T) {
+	m, _, f := nowModel(t)
+	f.player = playerJSON(testDevice, apiSong("A", "Song"), true, 0)
+	f.next = apiSong("B", "Two")
+	base := time.Now()
+	look(m, base)
+	if len(m.now.next) != 1 || f.nexts != 1 {
+		t.Fatalf("first look: next = %v after %d reads", m.now.next, f.nexts)
+	}
+	f.next = apiSong("C", "Three") + "," + apiSong("B", "Two") // queued on the phone
+	looks := f.looks
+	for _, after := range []time.Duration{11 * time.Second, 22 * time.Second} {
+		tick(m, base.Add(after))
+	}
+	if f.looks != looks+2 || f.nexts != 1 {
+		t.Errorf("a fresh list: %d looks read it %d more times, want 2 and 0", f.looks-looks, f.nexts-1)
+	}
+	tick(m, base.Add(33*time.Second))
+	if f.nexts != 2 || m.now.next[0].Name != "Three" {
+		t.Errorf("a list %v old: read %d times, first is %q; want 2 and the phone's song", nextFor, f.nexts, m.now.next[0].Name)
+	}
+}
+
+// A look that fails says so once, not with every retry; the next failure
+// after a good answer is news again. Being told to wait is no failure.
+func TestNowSaysOnceWhenSpotifyFails(t *testing.T) {
+	m, _, f := nowModel(t)
+	f.player = "{" // not an answer
+	base := time.Now()
+	look(m, base)
+	if !strings.Contains(m.notice, "unreadable answer from Spotify") || !m.noticeWarn {
+		t.Fatalf("first failure: notice %q (warn %v)", m.notice, m.noticeWarn)
+	}
+	m.notice = ""
+	looks := f.looks
+	tick(m, base.Add(pollRetry+time.Second))
+	if f.looks != looks+1 || m.notice != "" {
+		t.Errorf("the retry: %d looks, notice %q; want one more look and no second notice", f.looks-looks, m.notice)
+	}
+	f.player = playerJSON(testDevice, apiSong("A", "Song"), true, 0)
+	tick(m, base.Add(2*(pollRetry+time.Second)))
+	if m.now.pb == nil || m.notice != "" {
+		t.Fatalf("recovered: pb %v, notice %q", m.now.pb, m.notice)
+	}
+	f.player = "{"
+	tick(m, base.Add(2*(pollRetry+time.Second)+pollPlaying+time.Second))
+	if !strings.Contains(m.notice, "unreadable answer from Spotify") {
+		t.Errorf("a new failure after a good answer: notice %q", m.notice)
+	}
+	m.notice, m.now.failed, m.now.busy = "", false, true
+	m.nowAnswer(nowMsg{seq: m.now.seq, err: &spotify.WaitError{After: time.Minute}}, time.Now())
+	if m.notice != "" {
+		t.Errorf("a rate limit is not a fault: notice %q", m.notice)
 	}
 }
 
@@ -338,8 +544,11 @@ func TestPixelCoverIsSentOnce(t *testing.T) {
 	if out := render(t, m); strings.Contains(out, "\x1b_G") || !strings.HasPrefix(m.kittyTx, "\x1b_G") {
 		t.Fatal("the image should wait beside the frame, not in it")
 	}
-	if _, cmd := m.Update(frameMsg{}); cmd == nil || m.kittyTx != "" {
-		t.Error("the next update should send it")
+	if m.kittySent {
+		t.Error("nothing has gone to the terminal yet")
+	}
+	if _, cmd := m.Update(frameMsg{}); cmd == nil || m.kittyTx != "" || !m.kittySent {
+		t.Error("the next update should send it, and remember to delete it on the way out")
 	}
 	render(t, m)
 	if m.kittyTx != "" {
@@ -349,6 +558,28 @@ func TestPixelCoverIsSentOnce(t *testing.T) {
 	render(t, m)
 	if m.kittyTx == "" {
 		t.Error("a new size needs a new image")
+	}
+}
+
+// A dragged window edge changes the size many times a second. Each real
+// image costs tens of milliseconds on the update loop and megabytes on the
+// wire, so blocks stand in until the size has held still.
+func TestPixelCoverWaitsForTheResizeToEnd(t *testing.T) {
+	m, _, f := nowModel(t)
+	m.covers = coverPixels
+	f.player = playerJSON(testDevice, apiSong("A", "Song"), true, 0)
+	look(m, time.Now())
+	m.Update(tea.WindowSizeMsg{Width: 110, Height: 40})
+	if out := render(t, m); m.kittyTx != "" || !strings.Contains(out, "▀") {
+		t.Error("mid-resize the cover should be blocks, with no image made")
+	}
+	m.Update(tea.WindowSizeMsg{Width: 112, Height: 40})
+	if render(t, m); m.kittyTx != "" {
+		t.Error("each new size restarts the wait")
+	}
+	m.resizedAt = time.Now().Add(-coverSettle)
+	if out := render(t, m); m.kittyTx == "" || strings.Contains(out, "▀") {
+		t.Error("once the size holds, the real image takes over from the blocks")
 	}
 }
 
@@ -363,6 +594,20 @@ func TestDetectCoverMode(t *testing.T) {
 		{map[string]string{"KITTY_WINDOW_ID": "1"}, colorprofile.TrueColor, coverPixels},
 		{map[string]string{"KITTY_WINDOW_ID": "1", "TMUX": "x"}, colorprofile.TrueColor, coverBlocks},
 		{map[string]string{"TERM": "xterm-ghostty"}, colorprofile.ANSI, coverNone},
+		{map[string]string{"TERM": "xterm-ghostty", "TERM_PROGRAM": "ghostty", "GHOSTTY_RESOURCES_DIR": "/x"}, colorprofile.TrueColor, coverPixels},
+		{map[string]string{"TERM": "xterm-kitty", "KITTY_WINDOW_ID": "1"}, colorprofile.TrueColor, coverPixels},
+		// another terminal started from a Ghostty or kitty shell inherits
+		// their variables, and draws the placeholder cells as stray glyphs
+		{map[string]string{"KITTY_WINDOW_ID": "1", "TERM": "xterm-256color", "TERM_PROGRAM": "vscode"}, colorprofile.TrueColor, coverBlocks},
+		{map[string]string{"GHOSTTY_RESOURCES_DIR": "/x", "GHOSTTY_BIN_DIR": "/y", "TERM_PROGRAM": "vscode"}, colorprofile.TrueColor, coverBlocks},
+		{map[string]string{"KITTY_WINDOW_ID": "1", "TERM_PROGRAM": "Apple_Terminal"}, colorprofile.TrueColor, coverBlocks},
+		{map[string]string{"KITTY_WINDOW_ID": "1", "TERM_PROGRAM": "iTerm.app"}, colorprofile.TrueColor, coverBlocks},
+		{map[string]string{"GHOSTTY_BIN_DIR": "/y", "TERM_PROGRAM": "WezTerm"}, colorprofile.TrueColor, coverBlocks},
+		{map[string]string{"GHOSTTY_BIN_DIR": "/y", "TERM_PROGRAM": "zed"}, colorprofile.TrueColor, coverBlocks},
+		// a multiplexer that keeps the outer terminal's TERM
+		{map[string]string{"TERM": "xterm-ghostty", "TERM_PROGRAM": "ghostty", "ZELLIJ": "0"}, colorprofile.TrueColor, coverBlocks},
+		// the image's number rides a 24-bit colour
+		{map[string]string{"TERM": "xterm-kitty", "KITTY_WINDOW_ID": "1"}, colorprofile.ANSI256, coverBlocks},
 	} {
 		if got := detectCoverMode(func(k string) string { return c.env[k] }, c.profile); got != c.want {
 			t.Errorf("%v at %v: mode %d, want %d", c.env, c.profile, got, c.want)

@@ -13,6 +13,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/lucasdaddiego/lp10/internal/artwork"
 	"github.com/lucasdaddiego/lp10/internal/config"
 	"github.com/lucasdaddiego/lp10/internal/mediakey"
 	"github.com/lucasdaddiego/lp10/internal/protocol"
@@ -39,6 +40,15 @@ func startupNote(warn string, keyErr error) string {
 
 // renderFPS caps the renderer's flush rate (see Run).
 const renderFPS = 15
+
+// mediaKeysEnv set empty switches the media-key tap off, the way the other
+// LP10_* switches read: unset, or any value, leaves it on.
+const mediaKeysEnv = "LP10_MEDIAKEYS"
+
+func mediaKeysWanted() bool {
+	v, set := os.LookupEnv(mediaKeysEnv)
+	return !set || v != ""
+}
 
 // mediaKeyConfig is the media-key tap's wiring: it consumes the keys only
 // while connected, and hands each one to the program (send) as a mediaKeyMsg.
@@ -81,7 +91,13 @@ func Run(cfg config.Config) (int, error) {
 	// consumes the keys while connected, so they pass through to other apps when
 	// the device is away. No-op on non-macOS; best-effort if the tap can't be
 	// installed (Accessibility not granted) — note it and carry on.
-	stopKeys, keyErr := mediakey.Start(mediaKeyConfig(st, p.Send))
+	// LP10_MEDIAKEYS set empty leaves the keys to the other apps: the tap is
+	// system-wide, so a second lp10 (or the test suite's) would take them
+	// from the one in use.
+	stopKeys, keyErr := func() {}, error(nil)
+	if mediaKeysWanted() {
+		stopKeys, keyErr = mediakey.Start(mediaKeyConfig(st, p.Send))
+	}
 	// Surface the startup problems (broken config, no media-key tap) as ONE
 	// note: State keeps a single message slot, so noting them separately would
 	// let the later clobber the earlier before the first paint ever showed it.
@@ -124,6 +140,9 @@ func Run(cfg config.Config) (int, error) {
 
 	background.Close(workers.DrainTimeout)
 	fmt.Fprint(os.Stdout, "\x1b]0;\x07") // reset the terminal title
+	if m.kittySent {
+		fmt.Fprint(os.Stdout, artwork.KittyDelete(kittyImageID)) // the cover must not outlive lp10 in the terminal's memory
+	}
 
 	switch {
 	case sigCode.Load() >= 0:

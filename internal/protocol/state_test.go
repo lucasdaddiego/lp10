@@ -543,10 +543,11 @@ func TestApplyVendorNamesTheService(t *testing.T) {
 
 // Every string the device (or the vendor) supplies passes printable on its way
 // into State: an ESC, a BEL, a C1 CSI (U+009B) or a bidi override in any of
-// them must never reach the terminal.
+// them must never reach the terminal, and a line separator reaches it as a
+// plain space.
 func TestEveryDeviceStringIsStripped(t *testing.T) {
-	const hostile = "a\x1b[2J\x07\u009b\u202eb\u2066c\u2028"
-	const want = "a[2Jbc"
+	const hostile = "a\x1b[2J\x07\u009b\u202eb\u2066c\u2028d"
+	const want = "a[2Jbc d"
 	cases := []struct {
 		name  string
 		apply func(st *State, s string)
@@ -672,6 +673,73 @@ func TestPauseOptimisticWaitsForTheNewConnection(t *testing.T) {
 	st.ApplyStatus("NET", false, 44, true)
 	if pause, known := st.PauseOptimistic(); !pause || !known {
 		t.Errorf("after the new link's STA: (%v, %v), want (true, true)", pause, known)
+	}
+}
+
+// The optimistic flip is the screen's guess, not the device's word: space on
+// a box with nothing loaded starts nothing, and once the hold is over and the
+// device still says "stopped" the box is idle, not paused.
+func TestOptimisticToggleOnAnIdleBoxIsNotAPause(t *testing.T) {
+	st := NewState()
+	st.ApplyStatus("NET", false, 40, false)
+	st.ToggleOptimistic()
+	if s := st.Snap(); !s.Playing || s.Paused {
+		t.Fatalf("inside the hold: %+v, want the optimistic play", s)
+	}
+	st.ApplyStatus("NET", false, 40, false) // held: the screen keeps its flip
+	locked(st, func() { st.playHold = time.Now().Add(-time.Millisecond) })
+	st.ApplyStatus("NET", false, 40, false)
+	if s := st.Snap(); s.Playing || s.Paused {
+		t.Errorf("the device never started: playing=%v paused=%v, want idle", s.Playing, s.Paused)
+	}
+	// nor does the sleep timer's pause of that guess leave a pause behind
+	st.ToggleOptimistic()
+	if pause, known := st.PauseOptimistic(); !pause || !known {
+		t.Fatalf("PauseOptimistic = (%v, %v), want (true, true)", pause, known)
+	}
+	if st.Snap().Paused {
+		t.Error("a pause of a start the device never confirmed reads paused")
+	}
+}
+
+// The play hold guards the play flag, not the fact that the device played: a
+// start it reports inside the hold (the answer to the key itself) counts, so
+// a pause right after it is a pause — by key or by the sleep timer.
+func TestAStartInsideThePlayHoldCountsAsPlayed(t *testing.T) {
+	for _, report := range []struct {
+		name string
+		do   func(st *State)
+	}{
+		{"PLA", func(st *State) { st.ApplyPlaying(true) }},
+		{"STA", func(st *State) { st.ApplyStatus("NET", false, 40, true) }},
+	} {
+		for _, pause := range []struct {
+			name string
+			do   func(st *State)
+		}{
+			{"key", func(st *State) { st.ToggleOptimistic() }},
+			{"sleep timer", func(st *State) { st.PauseOptimistic() }},
+		} {
+			t.Run(report.name+"/"+pause.name, func(t *testing.T) {
+				st := NewState()
+				st.ApplyStatus("NET", false, 40, false)
+				st.ToggleOptimistic() // play: the hold is armed
+				report.do(st)         // the device's answer, inside it
+				pause.do(st)
+				if s := st.Snap(); s.Playing || !s.Paused {
+					t.Errorf("playing=%v paused=%v, want paused", s.Playing, s.Paused)
+				}
+			})
+		}
+	}
+	// a held "stopped" is no start
+	st := NewState()
+	st.ApplyStatus("NET", false, 40, false)
+	st.ToggleOptimistic()
+	st.ApplyPlaying(false)
+	st.ToggleOptimistic()
+	if st.Snap().Paused {
+		t.Error("a held PLA:0 counted as having played")
 	}
 }
 
@@ -908,6 +976,39 @@ func TestSetSpotifyZC(t *testing.T) {
 	d = st.DiagnosticView()
 	if d.SpotifyZC != nil || d.ZCPort != 4070 || !d.ZCOKAt.Equal(okAt) {
 		t.Errorf("unanswered: zc=%+v port=%d okAt=%v (want nil, 4070, %v)", d.SpotifyZC, d.ZCPort, d.ZCOKAt, okAt)
+	}
+}
+
+// The Spotify Connect device ID names the box, not the engine's state: it
+// stays through an unanswered probe and through an answer that carries none
+// (one the worker could not tie to this box), and only another ID replaces
+// it. It is stripped like every device string.
+func TestSpotifyDeviceOutlivesTheAnswer(t *testing.T) {
+	st := NewState()
+	if got := st.SpotifyDevice(); got != "" {
+		t.Fatalf("before any answer: %q", got)
+	}
+	st.SetSpotifyZC(&SpotifyZC{StatusString: "OK"}, 4070)
+	if got := st.SpotifyDevice(); got != "" {
+		t.Fatalf("an answer without an ID named a device: %q", got)
+	}
+	st.SetSpotifyZC(&SpotifyZC{DeviceID: "abc\x1b123"}, 4070)
+	if got := st.SpotifyDevice(); got != "abc123" {
+		t.Fatalf("SpotifyDevice = %q, want abc123", got)
+	}
+	st.SetSpotifyZC(nil, 4070) // found, unanswered
+	st.SetSpotifyZC(nil, 0)    // not even found
+	if got := st.SpotifyDevice(); got != "abc123" {
+		t.Errorf("after unanswered probes: %q, want abc123 kept", got)
+	}
+	st.SetSpotifyZC(&SpotifyZC{StatusString: "OK"}, 4070)
+	if d := st.DiagnosticView(); st.SpotifyDevice() != "abc123" || d.SpotifyZC == nil || d.SpotifyZC.DeviceID != "" {
+		t.Errorf("after an answer with no ID: device %q, answer %+v; want abc123 kept beside the ID-less answer",
+			st.SpotifyDevice(), d.SpotifyZC)
+	}
+	st.SetSpotifyZC(&SpotifyZC{DeviceID: "def456"}, 4070)
+	if got := st.SpotifyDevice(); got != "def456" {
+		t.Errorf("a new ID: %q, want def456", got)
 	}
 }
 
@@ -1236,5 +1337,23 @@ func TestPausedIsNotIdle(t *testing.T) {
 	st.ApplyStatus("BT", false, 40, false)
 	if st.Snap().Paused {
 		t.Error("another input has nothing paused")
+	}
+}
+
+// The host a search during the run found the device at: "" until one moved
+// it, control-stripped on the way in (it is what the LAN answered, and the
+// system view prints it), and part of the diagnostics' one-lock view.
+func TestHostMovedDuringTheRun(t *testing.T) {
+	st := NewState()
+	if st.Host() != "" || st.DiagnosticView().Host != "" {
+		t.Fatalf("a fresh State names a host: %q / %q", st.Host(), st.DiagnosticView().Host)
+	}
+	st.SetHost("192.168.1.57")
+	if st.Host() != "192.168.1.57" || st.DiagnosticView().Host != "192.168.1.57" {
+		t.Errorf("host = %q, diagnostics %q, want the address set", st.Host(), st.DiagnosticView().Host)
+	}
+	st.SetHost("own\x1b]0;x\x07ed.local")
+	if h := st.Host(); h != "own]0;xed.local" {
+		t.Errorf("host = %q, want the ESC and BEL stripped", h)
 	}
 }

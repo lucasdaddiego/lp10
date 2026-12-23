@@ -12,7 +12,8 @@
 // discover, theme. Unless discover=false or LP10_HOST is set, a startup mDNS
 // query finds the LP10 on the LAN (am=LP10) — the device's own LSSDP responder
 // (UDP:1800) gets a window when mDNS is quiet — and uses its current address,
-// with host as the fallback. State: ~/.local/state/lp10/ ($XDG_STATE_HOME/lp10/).
+// with host as the fallback; the search runs again when the tunnel cannot be
+// dialled for a while. State: ~/.local/state/lp10/ ($XDG_STATE_HOME/lp10/).
 package main
 
 import (
@@ -22,6 +23,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime/debug"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -119,6 +121,12 @@ func signalContext() (ctx context.Context, finish func() int) {
 // more window. Pinning the host (LP10_HOST) or `discover = false` skips
 // both; the configured host is the fallback when nothing answers, so startup
 // never blocks on a missing device.
+//
+// The lease can also change while lp10 runs (a power cut restarts the box and
+// the router hands it another address), so the same search goes along in
+// cfg.Rediscover: the tunnel worker runs it again after repeated failed dials
+// and moves to the address it finds. It is left nil where discovery is
+// skipped — a pinned host stays pinned.
 func resolveDevice(ctx context.Context, cfg config.Config, find, fallback finder) config.Config {
 	if !cfg.Discover || os.Getenv(config.HostEnv) != "" {
 		return cfg
@@ -131,11 +139,32 @@ func resolveDevice(ctx context.Context, cfg config.Config, find, fallback finder
 	if cfg.Name != config.DefaultName {
 		hint = cfg.Name
 	}
-	dev, ok := find(ctx, hint, discoverTimeout)
-	if !ok && fallback != nil && ctx.Err() == nil {
-		dev, ok = fallback(ctx, hint, discoverTimeout)
+	search := func(ctx context.Context) (discovery.Device, bool) {
+		dev, ok := find(ctx, hint, discoverTimeout)
+		if !ok && fallback != nil && ctx.Err() == nil {
+			dev, ok = fallback(ctx, hint, discoverTimeout)
+		}
+		return dev, ok
 	}
-	if ok {
+	// The closure carries the hint: a find below rewrites cfg.Name to the
+	// label ("LP10 · Living"), and a hint computed from that later would name
+	// no device.
+	//
+	// The search takes any LP10 when no name is set. With the box off and a
+	// second LP10 on the LAN it would find that one, and the keys would then
+	// drive the wrong room: a find whose MAC is not the startup one's is
+	// refused. A MAC unknown on either side (the LSSDP answer has none)
+	// cannot tell them apart and passes.
+	startMAC := ""
+	cfg.Rediscover = func(ctx context.Context) (string, bool) {
+		dev, ok := search(ctx)
+		if !ok || (startMAC != "" && dev.MAC != "" && !strings.EqualFold(dev.MAC, startMAC)) {
+			return "", false
+		}
+		return protocol.Printable(dev.Addr()), true // stripped like the startup host below
+	}
+	if dev, ok := search(ctx); ok {
+		startMAC = dev.MAC
 		// Addr() can fall back to the raw SRV target when no A record arrived,
 		// which is as attacker-controllable as the label below — strip it the
 		// same way (it reaches the diag overlay's host readout).
@@ -156,8 +185,13 @@ func resolveDevice(ctx context.Context, cfg config.Config, find, fallback finder
 // signal context finish closes). Its exit code is the sweep's, or the
 // signal's when one arrived. A signal during discovery ends the run there: a
 // sweep started on the cancelled context would print a report of nothing but
-// the cancellation.
+// the cancellation. A config problem is said first, before anything is
+// dialled: a config.toml that was ignored means the sweep is about to scan
+// the default host, or whichever box discovery finds, not the one it names.
 func runSweep(ctx context.Context, finish func() int, cfg config.Config, find, fallback finder, args []string, stdout, stderr io.Writer) int {
+	if cfg.Warn != "" {
+		fmt.Fprintln(stderr, "lp10 sweep: "+protocol.Printable(cfg.Warn))
+	}
 	cfg = resolveDevice(ctx, cfg, find, fallback)
 	if ctx.Err() != nil {
 		return finish()
