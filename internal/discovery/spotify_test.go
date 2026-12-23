@@ -303,3 +303,20 @@ func TestProbeSpotifyZCIgnoresProxyRedirectsAndHonoursContext(t *testing.T) {
 		t.Errorf("cancel took %v to end the window", el)
 	}
 }
+
+// The box advertises its self-assigned address ahead of its DHCP one: the
+// endpoint must carry the DHCP one, or it would not match the dialled device.
+func TestSpotifyEndpointPrefersPrivateOverLinkLocal(t *testing.T) {
+	const inst = "Living._spotify-connect._tcp.local"
+	linkLocal := rr{name: "Living.local", typ: typeA, ip: net.IPv4(169, 254, 7, 7)}
+	lan := rr{name: "Living.local", typ: typeA, ip: net.IPv4(192, 168, 1, 40)}
+	for _, as := range [][]rr{{linkLocal, lan}, {lan, linkLocal}} {
+		eps := spotifyEndpoints(append([]rr{
+			{name: spotifyService, typ: typePTR, target: inst},
+			{name: inst, typ: typeSRV, target: "Living.local", port: 9095},
+		}, as...))
+		if len(eps) != 1 || eps[0].Addr() != "192.168.1.40:9095" {
+			t.Errorf("endpoints = %+v, want 192.168.1.40:9095", eps)
+		}
+	}
+}

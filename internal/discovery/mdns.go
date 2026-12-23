@@ -51,6 +51,26 @@ func lanScoped(ip net.IP) bool {
 	return ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLoopback()
 }
 
+// dialable picks the address to dial among a responder's A records: the first
+// LAN address that is not link-local, else the first link-local one, else nil.
+// The LP10 can advertise a self-assigned 169.254 address ahead of its DHCP
+// one, and a host with no link-scoped route sends that to its gateway, where
+// the dial times out. Link-local still counts when it is all there is: a
+// direct-cabled box has nothing else.
+func dialable(ips []net.IP) net.IP {
+	var linkLocal net.IP
+	for _, ip := range ips {
+		switch {
+		case !lanScoped(ip):
+		case !ip.IsLinkLocalUnicast():
+			return ip
+		case linkLocal == nil:
+			linkLocal = ip
+		}
+	}
+	return linkLocal
+}
+
 // Addr is the address to connect to: the IP when known, else the .local host
 // (which the OS resolver handles on macOS). FindLP10 only returns a device
 // with an IP.
@@ -272,8 +292,8 @@ func (c *collector) devices() []Device {
 		if h, ok := c.srv[key]; ok {
 			d.Host = h
 			ips := c.a[dnsKey(h)]
-			if i := slices.IndexFunc(ips, lanScoped); i >= 0 {
-				d.IP = ips[i]
+			if ip := dialable(ips); ip != nil {
+				d.IP = ip
 			} else if len(ips) > 0 {
 				// every address the responder claims is off this LAN: not
 				// a device to dial — not by its .local name either, which

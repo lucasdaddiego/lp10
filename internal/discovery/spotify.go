@@ -70,7 +70,11 @@ func spotifyEndpoints(recs []rr) []SpotifyEndpoint {
 			}
 		case typeA:
 			if ip := r.ip.To4(); ip != nil {
-				if _, seen := a[dnsKey(r.name)]; !seen {
+				// The first address stands, except that a private one replaces a
+				// link-local one: the box advertises both, and this must land
+				// on the address FindLP10 dials (see dialable).
+				old, seen := a[dnsKey(r.name)]
+				if !seen || old.IsLinkLocalUnicast() && ip.IsPrivate() {
 					a[dnsKey(r.name)] = ip
 				}
 			}

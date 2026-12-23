@@ -483,14 +483,26 @@ func TestCollectorAcceptsLANAddressesOnly(t *testing.T) {
 	if d, ok := pickLP10(c.devices(), ""); ok {
 		t.Errorf("a device with an SRV name and no A record was picked: %+v", d)
 	}
-	// the first LAN address wins, whatever came before it
-	c = newCollector()
-	c.add(append(base,
-		rr{name: "Living.local", typ: typeA, ip: net.IPv4(203, 0, 113, 9)},
-		rr{name: "Living.local", typ: typeA, ip: net.IPv4(169, 254, 7, 7)},
-		rr{name: "Living.local", typ: typeA, ip: net.IPv4(192, 168, 1, 40)}))
-	if ds := c.devices(); len(ds) != 1 || ds[0].Addr() != "169.254.7.7" || ds[0].Host != "Living.local" {
-		t.Errorf("mixed A records: devices = %+v, want the link-local one", ds)
+	// a routable LAN address wins over a link-local one, whatever the order:
+	// the box advertises its 169.254 address first (seen live 2026-12-23)
+	public := rr{name: "Living.local", typ: typeA, ip: net.IPv4(203, 0, 113, 9)}
+	linkLocal := rr{name: "Living.local", typ: typeA, ip: net.IPv4(169, 254, 7, 7)}
+	lan := rr{name: "Living.local", typ: typeA, ip: net.IPv4(192, 168, 1, 40)}
+	for _, tc := range []struct {
+		name string
+		a    []rr
+		want string
+	}{
+		{"link-local first", []rr{public, linkLocal, lan}, "192.168.1.40"},
+		{"link-local last", []rr{lan, linkLocal}, "192.168.1.40"},
+		{"link-local only", []rr{public, linkLocal}, "169.254.7.7"},
+	} {
+		c = newCollector()
+		c.add(base)
+		c.add(tc.a)
+		if ds := c.devices(); len(ds) != 1 || ds[0].Addr() != tc.want || ds[0].Host != "Living.local" {
+			t.Errorf("%s: devices = %+v, want %s", tc.name, ds, tc.want)
+		}
 	}
 }
 
