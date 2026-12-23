@@ -439,19 +439,26 @@ func (m *model) resultsPage(W int) []string {
 	return frameBody(append(top, rows...), tail, m.bodyRows(), false)
 }
 
+// trackCells are a song's three cells for a row W wide: the title and who it
+// is by and where it is from, both padded to their columns, and the length,
+// which goes two columns after them. The search results and the player's
+// "Up next" share them, so a song reads the same in both lists.
+func trackCells(t spotify.Track, W int) (name, by, length string) {
+	length = clockText(t.Duration)
+	room := max(W-DispW(length)-2, 2)
+	nameW := room * 9 / 20
+	by = t.Artists
+	if t.Album != "" {
+		by += " · " + t.Album
+	}
+	return padDisp(Clip(t.Name, nameW-2), nameW), padDisp(Clip(by, room-nameW), room-nameW), length
+}
+
 // trackRow is one result: the song, who it is by and where it is from, and
 // its length. Rows that no longer answer the typed text are dimmed.
 func (m *model) trackRow(t spotify.Track, selected, current bool, W int) string {
 	ps := m.sty.pens()
-	length := clockText(t.Duration)
-	room := max(W-2-DispW(length)-2, 2)
-	nameW := room * 9 / 20
-	by := t.Artists
-	if t.Album != "" {
-		by += " · " + t.Album
-	}
-	name := padDisp(Clip(t.Name, nameW-2), nameW)
-	by = padDisp(Clip(by, room-nameW), room-nameW)
+	name, by, length := trackCells(t, W-2) // the mark takes two columns
 	mark, namePen, byPen := "  ", ps.txt, ps.dim
 	switch {
 	case selected:

@@ -15,7 +15,7 @@ func TestConnectingCopyExplainsViaLSSDP(t *testing.T) {
 	st := protocol.NewState()
 	m, _, _ := modelWith(st)
 	join := func() string {
-		lines := m.playerColumn(st.Snap(), time.Now(), 60, 12)
+		lines := m.playerColumn(st.Snap(), time.Now(), 60, 12, true)
 		assertWithin(t, "playerColumn", lines, 60)
 		return stripANSI(strings.Join(lines, "\n"))
 	}

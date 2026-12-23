@@ -121,3 +121,26 @@ func TestSystemViewShowsThePresentHost(t *testing.T) {
 		t.Errorf("host row = %q, want the host the search found", row)
 	}
 }
+
+// The cover is a picture beside the song, not the page: a third of the width
+// and coverMaxRows at the most, at every size that has one, and the song
+// keeps its column.
+func TestCoverLeavesThePageToTheSong(t *testing.T) {
+	m, _, _ := makeModel(t)
+	seen := false
+	for W := 20; W <= 300; W += 7 {
+		for h := 4; h <= 80; h += 3 {
+			w, rows := m.coverSize(W, h)
+			if w == 0 {
+				continue
+			}
+			seen = true
+			if w > W/3 || rows > coverMaxRows || rows > h || W-w-coverGap < columnMinW {
+				t.Errorf("W=%d h=%d: cover %dx%d", W, h, w, rows)
+			}
+		}
+	}
+	if !seen {
+		t.Fatal("no size had a cover")
+	}
+}

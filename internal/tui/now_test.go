@@ -87,10 +87,15 @@ func TestNowPlayingFromSpotify(t *testing.T) {
 	f.next = apiSong("B", "Next Song") + "," + apiSong("C", "Third Song") + "," + apiSong("C", "Third Song")
 	now := look(m, time.Now())
 	out := clean(render(t, m))
-	for _, want := range []string{"Mid Song", "Band A", "Album A", "Playing on Spotify", "1:01 ", "3:20", "Up next", "Next Song  Band B", "Third Song"} {
+	for _, want := range []string{"Mid Song", "Band A", "Album A", "Playing on Spotify", "1:01 ", "3:20", "Up next", "Third Song"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("player lacks %q:\n%s", want, out)
 		}
+	}
+	// what is next has the whole width: the song, who it is by and where it
+	// is from, and its length, on one row
+	if row := frameRowWith(out, "Next Song"); !strings.Contains(row, "Band B") || !strings.Contains(row, "Album B") || !strings.HasSuffix(strings.TrimRight(row, " "), "3:20") {
+		t.Errorf("the next song's row = %q", row)
 	}
 	if strings.Count(out, "Third Song") != 1 {
 		t.Error("a repeated song in the queue should show once")
@@ -554,7 +559,7 @@ func TestPixelCoverIsSentOnce(t *testing.T) {
 	if m.kittyTx != "" {
 		t.Error("an unchanged cover was sent again")
 	}
-	m.cols = 100
+	m.cols = 80 // narrow enough that the cover's third of the width shrinks it
 	render(t, m)
 	if m.kittyTx == "" {
 		t.Error("a new size needs a new image")

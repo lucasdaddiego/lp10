@@ -1,6 +1,7 @@
-// The player (1): the cover on the left; on the right the song, where it is
-// in it, the volume and what comes next. A window too small for the cover
-// keeps the right side alone, one smaller still a single line.
+// The player (1): the cover at the top left, a third of the width at the
+// most, with the song beside it: what it is, where it is in it, the volume.
+// Under the two, what comes next, across the whole width. A window too small
+// for the cover keeps the song alone, one smaller still a single line.
 
 package tui
 
@@ -13,11 +14,14 @@ import (
 )
 
 const (
-	coverHCap  = 40 // rows: past this a cover is a billboard
-	coverMinH  = 8
-	columnMinW = 38 // the columns the song keeps beside a cover
-	coverGap   = 3
-	upNextMax  = 10
+	// The cover is a picture beside the song, not the page: at most
+	// coverMaxRows tall and a third of the width, so the song's column is the
+	// wider one and the rows under both are left for what comes next.
+	coverMaxRows = 16
+	coverMinH    = 8
+	columnMinW   = 38 // the columns the song keeps beside a cover
+	coverGap     = 3
+	upNextMax    = 10 // in the song's own column, when there is no cover
 )
 
 // untitledHint stands in for a title the device has not given: the tunnel
@@ -104,25 +108,29 @@ func (m *model) renderPlayer(s protocol.Snapshot, now time.Time, W int) []string
 	}
 	artW, artH := m.coverSize(W, h)
 	if artW == 0 {
-		return frameBody(m.playerColumn(s, now, W, h), tail, m.bodyRows(), true)
+		return frameBody(m.playerColumn(s, now, W, h, true), tail, m.bodyRows(), true)
 	}
 	colW := W - artW - coverGap
 	art := m.artColumn(s, artW, artH)
-	col := frameBody(m.playerColumn(s, now, colW, artH), nil, artH, true)
+	col := frameBody(m.playerColumn(s, now, colW, artH, false), nil, artH, true)
 	rows := make([]string, artH)
 	for i := range rows {
 		rows[i] = padVis(art[i], artW) + spaces(coverGap) + col[i]
 	}
+	if s.Connected {
+		rows = append(rows, m.upNextWide(W, h-artH)...)
+	}
 	return frameBody(rows, tail, m.bodyRows(), true)
 }
 
-// coverSize is the largest box, square on the glass, that leaves the song its
+// coverSize is the cover's box, square on the glass: coverMaxRows tall and a
+// third of the width at the most, and never so wide that the song loses its
 // column; zero when the window has no room for one worth looking at.
 func (m *model) coverSize(W, h int) (w, rows int) {
 	aspect := m.cellAspect()
-	rows = min(h, coverHCap)
+	rows = min(h, coverMaxRows)
 	w = int(float64(rows)*aspect + 0.5)
-	if most := min(W*11/20, W-columnMinW-coverGap); w > most {
+	if most := min(W/3, W-columnMinW-coverGap); w > most {
 		w = most
 		rows = min(int(float64(w)/aspect+0.5), h)
 	}
@@ -132,9 +140,28 @@ func (m *model) coverSize(W, h int) (w, rows int) {
 	return w, rows
 }
 
+// upNextWide is what comes next, under the cover and the song and as wide as
+// both: a rule with its name, then a row a song — the title, who it is by
+// and where it is from, and its length — for as many as room holds.
+func (m *model) upNextWide(W, room int) []string {
+	n := min(room-2, len(m.now.next)) // a blank row and the head come first
+	if n <= 0 || m.now.pb == nil {
+		return nil
+	}
+	ps := m.sty.pens()
+	out := []string{"", m.sectionHead("Up next", W)}
+	for _, t := range m.now.next[:n] {
+		name, by, length := trackCells(t, W)
+		out = append(out, ps.txt.render(name)+ps.dim.render(by)+"  "+ps.dmr.render(length))
+	}
+	return out
+}
+
 // playerColumn is everything about the song, w wide and at most h tall. The
-// blank rows go first when it does not fit; what is next gets the room left.
-func (m *model) playerColumn(s protocol.Snapshot, now time.Time, w, h int) []string {
+// blank rows go first when it does not fit. With next set, what is next gets
+// the room left in the column: the layout without a cover, which has no rows
+// under it to give.
+func (m *model) playerColumn(s protocol.Snapshot, now time.Time, w, h int, next bool) []string {
 	if !s.Connected {
 		return m.connectingLines(s, w)
 	}
@@ -159,7 +186,7 @@ func (m *model) playerColumn(s protocol.Snapshot, now time.Time, w, h int) []str
 	if spotifySource(s) && !m.sp.CanRead() && h-len(out) >= 2 {
 		out = append(out, "", m.sty.pens().dmr.render(Clip(loginHint, w)))
 	}
-	if room := h - len(out) - 3; room > 0 && len(m.now.next) > 0 && m.now.pb != nil {
+	if room := h - len(out) - 3; next && room > 0 && len(m.now.next) > 0 && m.now.pb != nil {
 		ps := m.sty.pens()
 		out = append(out, "", "", ps.dim.render("Up next"))
 		for _, t := range m.now.next[:min(room, len(m.now.next), upNextMax)] {

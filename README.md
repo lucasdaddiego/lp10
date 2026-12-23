@@ -19,12 +19,14 @@ $ lp10
   ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀   Paranoid
   ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
   ▀▀▀▀▀▀▀▀▀▀▀ the cover ▀▀▀▀▀▀▀▀▀   ▶ Playing on Spotify
-  ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀   1:01 ━━━━━━━━━●────────────────────────────── 6:13
+  ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀   1:01 ━━━━━━━━━●────────────────────────────────────────────────── 6:13
   ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
   ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀   vol ━━━━●─────────────────── 20%
   ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
-  ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀   Up next
-  ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀   Paranoid  Black Sabbath
+
+  ── Up next ───────────────────────────────────────────────────────────────────────────────────────────────
+  Paranoid                                     Black Sabbath · Paranoid                                 2:48
+  Planet Caravan                               Black Sabbath · Paranoid                                 4:32
 
             space play/pause · ←→ seek · n p next/previous · ↑↓ volume · m mute · / search · ? help · q quit
 ```
@@ -158,8 +160,8 @@ Spotify ZeroConf answers for its identity.
   permission granted to the terminal app (System Settings → Privacy & Security);
   without it lp10 quietly retries and arms the tap the moment it's granted.
   No-op on Linux.
-- **Adapts to the terminal** — cover and song side by side, the song alone, or
-  one line, by size.
+- **Adapts to the terminal** — cover and song side by side with what is next
+  under them, the song alone, or one line, by size.
 - **Light on both ends** — one TCP connection and a status query every two
   seconds on the box's side, a single executable on yours (see
   [How it works](#how-it-works)).
@@ -230,8 +232,9 @@ lp10 is connected — see the media-keys bullet under [Features](#features) for
 the Accessibility grant this needs.
 
 The player adapts to the window: the cover beside the song when there is room
-(about 12 rows by 60 columns), the song alone below that, and a one-line
-**mini** view below 9 rows / 58 cols.
+(about 12 rows by 60 columns) — a third of the width and 16 rows at the most,
+with what is up next under both, across the whole width — the song alone below
+that, and a one-line **mini** view below 9 rows / 58 cols.
 
 There's no mouse support — lp10 is keyboard-only, so the terminal's native
 text selection and scrolling stay untouched.
