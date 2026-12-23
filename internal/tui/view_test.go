@@ -69,7 +69,7 @@ func TestPlayerErrorLine(t *testing.T) {
 // W wide; only below the narrowest hint is it clipped.
 func TestFooterFitsW(t *testing.T) {
 	m, _, _ := makeModel(t)
-	for _, ladder := range [][]string{playerHints, playerHintsRare, playerHintsNoSeek, playerHintsAway, eqHints, helpFeet[:1]} {
+	for _, ladder := range [][]string{playerHints, playerHintsPicked, playerHintsNoList, playerHintsRare, playerHintsNoSeek, playerHintsAway, eqHints, helpFeet[:1]} {
 		for W := 1; W <= 130; W++ {
 			got := m.footer(ladder, W)
 			if visWidth(got) != W {

@@ -206,6 +206,9 @@ func (m *model) viewKey(ev keyEvent) bool {
 		}
 		return true
 	case kEsc:
+		if m.view == viewPlayer {
+			m.now.pickURI = ""
+		}
 		m.view = viewPlayer
 		return true
 	case kRune:
@@ -291,20 +294,25 @@ func (m *model) updateCheck() {
 	m.st.RequestOTA()
 }
 
-// playerKey is the player's own keys: ↑↓ the volume, ←→ the place in the
-// song, enter the same as space.
+// playerKey is the player's own keys: ↑↓ pick a song from what is up next and
+// enter skips to it, ←→ the place in the song. With no song picked enter is
+// the same as space.
 func (m *model) playerKey(ev keyEvent) bool {
 	switch ev.kind {
 	case kUp:
-		m.do("volup")
+		m.movePick(-1)
 	case kDown:
-		m.do("voldn")
+		m.movePick(+1)
 	case kLeft:
 		m.seek(-seekStep)
 	case kRight:
 		m.seek(+seekStep)
 	case kEnter:
-		m.do("toggle")
+		if m.now.pickURI != "" && m.nextShown > 0 {
+			m.jump()
+		} else {
+			m.do("toggle")
+		}
 	default:
 		return false
 	}

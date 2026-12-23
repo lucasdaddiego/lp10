@@ -25,7 +25,7 @@ func TestNoticeLineEvents(t *testing.T) {
 		ev   keyEvent
 		want string
 	}{
-		{ke(kUp), "volume 46%"},
+		{kr('+'), "volume 46%"},
 		{kr('m'), "muted"},
 		{kr('m'), "unmuted"},
 		{kr('s'), "sleep timer set · " + GL["sleep"] + " 15m"},

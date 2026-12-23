@@ -16,7 +16,7 @@ func TestHelpViewListsKeys(t *testing.T) {
 	for _, want := range []string{
 		"── Views", "── Playing", "── Sound", "── System", "── Search", "── Everywhere",
 		"1 · 2 · 3 · 4", "playing · search · sound · system", "play / pause", "next · previous track",
-		"tab · shift+tab", "play / pause too, on the player", "change the client ID · copy the link",
+		"tab · shift+tab", "skip to the picked song", "change the client ID · copy the link",
 		"mute (in the device: the level stays where it is)", "sleep timer", "ask the vendor's manifest about updates",
 		"esc · q · ? back to the player",
 	} {

@@ -94,17 +94,32 @@ func (m *model) renderMini(s protocol.Snapshot, now time.Time) string {
 // playerHints are the player's footer, widest first. The rarer keys take
 // their turn there (playerHintsRare) for four seconds in every sixteen.
 var playerHints = []string{
-	"space play/pause · ←→ seek · n p next/previous · ↑↓ volume · m mute · / search · ? help · q quit",
-	"space play/pause · ←→ seek · ↑↓ volume · / search · ? help · q quit",
-	"space play · ←→ seek · ↑↓ vol · ? help · q quit",
+	"space play/pause · ↑↓ pick a song · ←→ seek · n p next/previous · + − volume · m mute · / search · ? help · q quit",
+	"space play/pause · ↑↓ pick a song · ←→ seek · n p skip · + − volume · m mute · / search · ? help · q quit",
+	"space play/pause · ↑↓ pick a song · ←→ seek · + − volume · / search · ? help · q quit",
+	"space play · ↑↓ pick a song · ←→ seek · + − volume · ? help · q quit",
+	"space play · ↑↓ pick · + − vol · ? help · q quit",
+}
+
+// playerHintsPicked are the footer while a song of "Up next" is picked.
+var playerHintsPicked = []string{
+	"enter skip to this song · ↑↓ pick another · esc let go · space play/pause · ? help",
+	"enter skip to this song · ↑↓ pick another · esc let go",
+}
+
+// playerHintsNoList are playerHints with no "Up next" on screen to pick from.
+var playerHintsNoList = []string{
+	"space play/pause · ←→ seek · n p next/previous · + − volume · m mute · / search · ? help · q quit",
+	"space play/pause · ←→ seek · + − volume · / search · ? help · q quit",
+	"space play · ←→ seek · + − vol · ? help · q quit",
 }
 
 // playerHintsNoSeek are playerHints while Spotify has not named the song:
-// there is no position to move through, and ←→ would only say so.
+// there is no position to move through either, and ←→ would only say so.
 var playerHintsNoSeek = []string{
-	"space play/pause · n p next/previous · ↑↓ volume · m mute · / search · ? help · q quit",
-	"space play/pause · ↑↓ volume · m mute · / search · ? help · q quit",
-	"space play · ↑↓ vol · m mute · ? help · q quit",
+	"space play/pause · n p next/previous · + − volume · m mute · / search · ? help · q quit",
+	"space play/pause · + − volume · m mute · / search · ? help · q quit",
+	"space play · + − vol · m mute · ? help · q quit",
 }
 
 // playerHintsAway are the footer with no device to send a key to: the system
@@ -115,34 +130,40 @@ var playerHintsAway = []string{
 	"? help · q quit",
 }
 
-// playerFooter picks the footer's hints for what the keys can do now.
-func (m *model) playerFooter(s protocol.Snapshot) []string {
-	switch {
-	case !s.Connected:
-		return playerHintsAway
-	case m.scroll%160 >= 120: // ticks are 100 ms
-		return playerHintsRare
-	case m.now.pb == nil:
-		return playerHintsNoSeek
-	}
-	return playerHints
-}
-
 var playerHintsRare = []string{
 	"n p next/previous · m mute · s sleep timer · S cancel it · tab next view · l Spotify login",
 	"n p next/previous · m mute · s sleep timer · tab next view",
 	"n p next/previous · m mute · s sleep timer",
 }
 
+// playerFooter picks the footer's hints for what the keys can do now. It
+// follows the page's render, which says whether "Up next" is on it.
+func (m *model) playerFooter(s protocol.Snapshot) []string {
+	switch {
+	case !s.Connected:
+		return playerHintsAway
+	case m.nextShown > 0 && m.now.picked() >= 0:
+		return playerHintsPicked
+	case m.scroll%160 >= 120: // ticks are 100 ms
+		return playerHintsRare
+	case m.now.pb == nil:
+		return playerHintsNoSeek
+	case m.nextShown == 0:
+		return playerHintsNoList
+	}
+	return playerHints
+}
+
 // renderPlayer is the player's body. The footer and the clock of an idle box
 // have the window's width; the song's page has playerMaxW at the most.
 func (m *model) renderPlayer(s protocol.Snapshot, now time.Time, full int) []string {
-	tail := []string{"", m.footer(m.playerFooter(s), full)}
+	tail := []string{"", ""} // the footer comes last: it names the keys of what is drawn
 	if text := hiccup(s, now); text != "" {
 		tail[0] = m.sty.pens().red.render(Clip(text, full))
 	}
 	h := m.bodyRows() - len(tail)
 	if m.idle(s, now) {
+		tail[1] = m.footer(m.playerFooter(s), full)
 		return frameBody(m.renderIdle(s, now, full, h), tail, m.bodyRows(), false)
 	}
 	W := min(full, playerMaxW)
@@ -168,6 +189,7 @@ func (m *model) renderPlayer(s protocol.Snapshot, now time.Time, full int) []str
 			}
 		}
 	}
+	tail[1] = m.footer(m.playerFooter(s), full)
 	return frameBody(rows, tail, m.bodyRows(), true)
 }
 
@@ -192,15 +214,27 @@ func (m *model) coverSize(W, h int) (w, rows int) {
 // both: a rule with its name, then a row a song — the title, who it is by
 // and where it is from, and its length — for as many as room holds.
 func (m *model) upNextWide(W, room int) []string {
-	n := min(room-2, len(m.now.next)) // a blank row and the head come first
-	if n <= 0 || m.now.pb == nil {
+	rows := m.nextRows(W, room-2) // a blank row and the head come first
+	if len(rows) == 0 {
 		return nil
 	}
-	ps := m.sty.pens()
-	out := []string{"", m.sectionHead("Up next", W)}
-	for _, t := range m.now.next[:n] {
-		name, by, length := trackCells(t, W)
-		out = append(out, ps.txt.render(name)+ps.dim.render(by)+"  "+ps.dmr.render(length))
+	return append([]string{"", m.sectionHead("Up next", W)}, rows...)
+}
+
+// nextRows are the songs of "Up next" that fit into room rows, the picked one
+// marked and always among them. A song reads as it does in the search results.
+func (m *model) nextRows(W, room int) []string {
+	n := &m.now
+	shown := min(room, len(n.next))
+	if shown <= 0 || n.pb == nil {
+		return nil
+	}
+	m.nextShown = shown
+	pick := n.picked()
+	first := max(min(pick-shown/2, len(n.next)-shown), 0)
+	out := make([]string, 0, shown)
+	for i, t := range n.next[first : first+shown] {
+		out = append(out, m.trackRow(t, first+i == pick, true, W))
 	}
 	return out
 }
@@ -234,12 +268,9 @@ func (m *model) playerColumn(s protocol.Snapshot, now time.Time, w, h int, next 
 	if spotifySource(s) && !m.sp.CanRead() && h-len(out) >= 2 {
 		out = append(out, "", m.sty.pens().dmr.render(Clip(loginHint, w)))
 	}
-	if room := h - len(out) - 3; next && room > 0 && len(m.now.next) > 0 && m.now.pb != nil {
-		ps := m.sty.pens()
-		out = append(out, "", "", ps.dim.render("Up next"))
-		for _, t := range m.now.next[:min(room, len(m.now.next), upNextMax)] {
-			name, by, length := trackCells(t, w) // a song reads as in the wide list
-			out = append(out, ps.txt.render(name)+ps.dim.render(by)+"  "+ps.dmr.render(length))
+	if next {
+		if rows := m.nextRows(w, min(h-len(out)-3, upNextMax)); len(rows) > 0 {
+			out = append(append(out, "", "", m.sty.pens().dim.render("Up next")), rows...)
 		}
 	}
 	return out

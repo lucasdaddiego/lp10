@@ -96,9 +96,9 @@ func TestEscAndQBackOutOfAView(t *testing.T) {
 // A volume key sends the new absolute level and names it on the notice line.
 func TestVolumeKeysSendTheNewLevel(t *testing.T) {
 	m, st, collect := makeModel(t)
-	m.key(ke(kUp))
+	m.key(kr('+'))
 	if got := wire(collect()); !slices.Equal(got, []string{"VOL:46"}) {
-		t.Errorf("↑ from 44 sent %v, want [VOL:46]", got)
+		t.Errorf("+ from 44 sent %v, want [VOL:46]", got)
 	}
 	if m.notice != "volume 46%" {
 		t.Errorf("notice = %q, want volume 46%%", m.notice)
@@ -112,7 +112,7 @@ func TestVolumeKeysSendTheNewLevel(t *testing.T) {
 	m.key(kr('+'))
 	m.key(kr('+'))
 	st.SetVol(1)
-	m.key(ke(kDown))
+	m.key(kr('-'))
 	if got := wire(collect()); !slices.Equal(got, []string{"VOL:100", "VOL:100", "VOL:0"}) {
 		t.Errorf("at the ends sent %v, want [VOL:100 VOL:100 VOL:0]", got)
 	}

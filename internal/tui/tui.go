@@ -12,6 +12,7 @@ import (
 	"syscall"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/lucasdaddiego/lp10/internal/artwork"
 	"github.com/lucasdaddiego/lp10/internal/config"
@@ -140,6 +141,9 @@ func Run(cfg config.Config) (int, error) {
 
 	background.Close(workers.DrainTimeout)
 	fmt.Fprint(os.Stdout, "\x1b]0;\x07") // reset the terminal title
+	if m.wheelOff {
+		fmt.Fprint(os.Stdout, ansi.SetMode(altScroll))
+	}
 	if m.kittySent {
 		fmt.Fprint(os.Stdout, artwork.KittyDelete(kittyImageID)) // the cover must not outlive lp10 in the terminal's memory
 	}

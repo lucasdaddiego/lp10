@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"cmp"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -26,14 +28,16 @@ const (
 // plays, and records what was played where.
 type fakeSpotify struct {
 	*httptest.Server
-	mu     sync.Mutex
-	plays  []string
-	queued []string
-	seeks  []string
-	player string // the answer to /v1/me/player ("": nothing loaded)
-	next   string // the answer to /v1/me/player/queue
-	looks  int    // how often the player was asked for
-	nexts  int    // how often the queue was
+	mu      sync.Mutex
+	plays   []string
+	queued  []string
+	seeks   []string
+	skips   int    // how often "next" was sent; each moves next on by one
+	current string // the song the last skip led to, as JSON
+	player  string // the answer to /v1/me/player ("": nothing loaded)
+	next    string // the answer to /v1/me/player/queue
+	looks   int    // how often the player was asked for
+	nexts   int    // how often the queue was
 }
 
 // took returns what list holds, safely.
@@ -72,7 +76,22 @@ func newFakeSpotify(t *testing.T) *fakeSpotify {
 				return
 			}
 			f.nexts++
-			io.WriteString(w, `{"queue":[`+f.next+`]}`)
+			io.WriteString(w, `{"currently_playing":`+cmp.Or(f.current, "null")+`,"queue":[`+f.next+`]}`)
+		case "/v1/me/player/next":
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if r.Method == http.MethodPost && r.URL.Query().Get("device_id") == testDevice {
+				f.skips++
+				var queue []json.RawMessage
+				if json.Unmarshal([]byte("["+f.next+"]"), &queue) == nil && len(queue) > 0 {
+					rest := make([]string, 0, len(queue))
+					for _, item := range queue[1:] {
+						rest = append(rest, string(item))
+					}
+					f.current, f.next = string(queue[0]), strings.Join(rest, ",")
+				}
+			}
+			w.WriteHeader(http.StatusNoContent)
 		case "/v1/me/player/seek":
 			f.mu.Lock()
 			defer f.mu.Unlock()

@@ -1985,8 +1985,8 @@ login is the optional one to Spotify's Web API (item 7), which never reaches the
 7. **Spotify's Web API — optional, and the only login** (2026-12-23). The tunnel sends no cover, position or length
    and names a track only when it changes (§6.3), so with a login `lp10` asks Spotify for the rest: a search (ten
    songs at most), the playback state — the device, the item, its position and its cover — every 10 s while the box
-   may be playing and every minute while paused, the queue, and the three commands the tunnel has no code for (play one
-   track, queue one, seek). Every command names the box's own Spotify device ID, read from the engine's ZeroConf
+   may be playing and every minute while paused, the queue, and the commands the tunnel has no code for (play one
+   track, queue one, seek, and "next" several times in a row to reach a song further down the queue). Every command names the box's own Spotify device ID, read from the engine's ZeroConf
    `getInfo` (§8.1), and a playback state is shown only when it names that ID — never another speaker of the account.
    The login is OAuth's Authorization Code flow with PKCE under the user's own client ID, with no client secret: the
    browser returns to a listener on `127.0.0.1` (port 8888, or a free one), or its last address is pasted into `lp10`.

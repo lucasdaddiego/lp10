@@ -17,9 +17,10 @@ var helpGroups = []struct {
 	}},
 	{"Playing", [][2]string{
 		{"space", "play / pause"},
-		{"enter", "play / pause too, on the player"},
+		{"+ · −", "volume (= and _ too)"},
+		{"↑↓", "on the player: pick a song from what is up next (Spotify) · esc lets go"},
+		{"enter", "skip to the picked song · with none picked, play / pause"},
 		{"n · p", "next · previous track"},
-		{"↑↓ · + −", "volume"},
 		{"m", "mute (in the device: the level stays where it is)"},
 		{"←→", "back · forward 10 seconds (Spotify)"},
 		{"l", "log in to Spotify: the cover, the position and what is up next"},

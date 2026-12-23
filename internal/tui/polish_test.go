@@ -158,6 +158,10 @@ func TestWideWindowCentresThePlayer(t *testing.T) {
 	out := clean(render(t, m))
 	lead := margin + (m.cols-2*margin-playerMaxW)/2
 	for _, sub := range []string{"Next Song", "Up next"} {
+		lead, wide := lead, playerMaxW
+		if sub == "Next Song" { // the mark of a picked song has the first two columns
+			lead, wide = lead+2, wide-2
+		}
 		row := ""
 		for ln := range strings.SplitSeq(out, "\n") {
 			if strings.Contains(ln, sub) {
@@ -165,8 +169,8 @@ func TestWideWindowCentresThePlayer(t *testing.T) {
 			}
 		}
 		text := strings.TrimLeft(row, " ")
-		if got := len(row) - len(text); got != lead || DispW(text) != playerMaxW {
-			t.Errorf("%q row: %d columns in, %d wide; want %d and %d\n%s", sub, got, DispW(text), lead, playerMaxW, out)
+		if got := len(row) - len(text); got != lead || DispW(text) != wide {
+			t.Errorf("%q row: %d columns in, %d wide; want %d and %d\n%s", sub, got, DispW(text), lead, wide, out)
 		}
 	}
 	if row := frameRowWith(out, "1:01"); DispW(row) > playerMaxW {

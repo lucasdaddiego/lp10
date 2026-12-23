@@ -5,6 +5,7 @@ package spotify
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -128,17 +129,28 @@ func (c *Client) Player(ctx context.Context) (*Playback, error) {
 
 // UpNext lists what Spotify will play after the current item.
 func (c *Client) UpNext(ctx context.Context) ([]Track, error) {
+	_, next, err := c.lineUp(ctx)
+	return next, err
+}
+
+// lineUp is the URI of the current item ("" when there is none) and what
+// comes after it, from one answer: the two always fit each other.
+func (c *Client) lineUp(ctx context.Context) (current string, next []Track, err error) {
 	var r struct {
-		Queue []apiItem `json:"queue"`
+		Current *apiItem  `json:"currently_playing"`
+		Queue   []apiItem `json:"queue"`
 	}
 	if err := c.call(ctx, http.MethodGet, "/v1/me/player/queue", url.Values{}, nil, &r); err != nil {
-		return nil, err
+		return "", nil, err
 	}
-	out := make([]Track, 0, len(r.Queue))
+	next = make([]Track, 0, len(r.Queue))
 	for _, it := range r.Queue {
-		out = append(out, it.track())
+		next = append(next, it.track())
 	}
-	return out, nil
+	if r.Current != nil {
+		current = r.Current.track().URI
+	}
+	return current, next, nil
 }
 
 // command sends a player command to one device and to no other: an empty ID
@@ -168,6 +180,96 @@ func (c *Client) Play(ctx context.Context, deviceID, uri string) error {
 // Queue lines a track up after the current one.
 func (c *Client) Queue(ctx context.Context, deviceID, uri string) error {
 	return c.command(ctx, http.MethodPost, "/v1/me/player/queue", deviceID, url.Values{"uri": {uri}}, nil)
+}
+
+// ErrNotNext is a skip to a song that Spotify no longer has up next.
+var ErrNotNext = errors.New("that song is no longer up next")
+
+// errSkipShort is a skip that Spotify took and that did not get there.
+var errSkipShort = errors.New("the skip ended before that song · pick it again")
+
+// skipSettle is how long a skip gets to reach Spotify's own state between two
+// looks at it; skipRounds how often the songs still missing are skipped again.
+// Vars for the tests.
+var (
+	skipSettle = 700 * time.Millisecond
+	skipRounds = 3
+)
+
+// SkipTo skips forward to the song uri, seen at row at of UpNext. Spotify has
+// no command for that, so it is "next" as often as it takes: the playlist, the
+// queue and the shuffle order stay what they are, which starting the song by
+// itself would not leave them. The list is read again first, because one count
+// too many or too few is the wrong song. And it is read again after: of eight
+// skips in a row, all of them accepted, the box made seven (seen live
+// 2026-12-23), so what is missing then is skipped too.
+func (c *Client) SkipTo(ctx context.Context, deviceID, uri string, at int) error {
+	if deviceID == "" {
+		return ErrNoDevice
+	}
+	_, list, err := c.lineUp(ctx)
+	if err != nil {
+		return err
+	}
+	i := Nearest(list, uri, at)
+	if i < 0 {
+		return ErrNotNext
+	}
+	for range skipRounds {
+		for range i + 1 {
+			if err := c.command(ctx, http.MethodPost, "/v1/me/player/next", deviceID, url.Values{}, nil); err != nil {
+				return err
+			}
+		}
+		var there bool
+		if there, i, err = c.landed(ctx, uri); there || err != nil {
+			return err
+		}
+		if i < 0 {
+			return ErrNotNext // past it, or in another list: more skips only go further
+		}
+	}
+	return errSkipShort
+}
+
+// landed waits for the skips to settle and says whether uri plays, or else
+// its row in what is up next (-1: not there). The skips reach Spotify's state
+// one by one, up to 2 s apart (seen live 2026-12-23), so short of the song a
+// place counts only when four looks in a row agree on it: skipping on from
+// one still moving would go too far.
+func (c *Client) landed(ctx context.Context, uri string) (there bool, row int, err error) {
+	last, same := "", 0
+	for {
+		current, list, err := c.lineUp(ctx)
+		switch {
+		case err != nil:
+			return false, -1, err
+		case current == uri:
+			return true, -1, nil
+		case current != last:
+			last, same = current, 0
+		}
+		if same++; same == 4 {
+			return false, Nearest(list, uri, 0), nil
+		}
+		select {
+		case <-time.After(skipSettle):
+		case <-ctx.Done():
+			return false, -1, ctx.Err()
+		}
+	}
+}
+
+// Nearest is the row of list that holds uri, the one closest to at when a
+// song is in it more than once, or -1.
+func Nearest(list []Track, uri string, at int) int {
+	best := -1
+	for i, t := range list {
+		if t.URI == uri && (best < 0 || max(i-at, at-i) < max(best-at, at-best)) {
+			best = i
+		}
+	}
+	return best
 }
 
 // Seek moves the current item to pos.

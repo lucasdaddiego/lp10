@@ -5,11 +5,13 @@ package tui
 
 import (
 	"fmt"
+	"os"
 	"strings"
 	"time"
 	"unicode"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/lucasdaddiego/lp10/internal/mediakey"
 	"github.com/lucasdaddiego/lp10/internal/protocol"
@@ -64,8 +66,18 @@ func frameTick(d time.Duration) tea.Cmd {
 	return tea.Tick(d, func(time.Time) tea.Msg { return frameMsg{} })
 }
 
+// altScroll is the terminal mode that turns the mouse wheel into arrow keys on
+// the alternate screen; Ghostty and others have it on from the start. lp10
+// takes no mouse, so a wheel must not press its keys. The terminal is asked
+// first: one that has the mode off, or does not know it, is left alone, and
+// one that had it on gets it back (Run).
+const altScroll = ansi.DECMode(1007)
+
 func (m *model) Init() tea.Cmd {
 	cmds := []tea.Cmd{logicTick(), frameTick(framePlaying)}
+	if !strings.Contains(os.Getenv("TERM_PROGRAM"), "Apple") { // Terminal.app prints the end of the question
+		cmds = append(cmds, tea.Raw(ansi.RequestMode(altScroll)))
+	}
 	if m.cfg.Theme == "" || m.cfg.Theme == "auto" {
 		// ask the terminal for its background once; the answer picks the palette
 		cmds = append(cmds, tea.RequestBackgroundColor)
@@ -246,8 +258,17 @@ func (m *model) dispatch(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Quit
 		}
 		return m, nil
+	case tea.ModeReportMsg:
+		if msg.Mode == altScroll && msg.Value == ansi.ModeSet {
+			m.wheelOff = true
+			return m, tea.Raw(ansi.ResetMode(altScroll))
+		}
+		return m, nil
 	case nowMsg:
 		m.nowAnswer(msg, time.Now())
+		return m, nil
+	case jumpDoneMsg:
+		m.jumpAnswer(msg)
 		return m, nil
 	case coverMsg:
 		m.coverAnswer(msg)

@@ -20,7 +20,8 @@ import (
 // View satisfies bubbletea v2's Model: the frame content plus the per-view
 // terminal state that v1 carried as program options (the alt screen) or
 // commands (the window title). The mouse is deliberately not captured — lp10
-// is keyboard-only, and the terminal keeps its native selection and scroll.
+// is keyboard-only, and the terminal keeps its native selection. The wheel
+// does nothing (altScroll).
 func (m *model) View() tea.View {
 	v := tea.NewView(m.viewContent())
 	v.AltScreen = true
@@ -152,6 +153,7 @@ func (m *model) viewContent() string {
 		return ""
 	}
 	m.motifLive, m.searchLive = false, false // set true below iff the plasma / search figure is actually drawn
+	m.nextShown = 0
 	now := time.Now()
 	if m.miniMode() {
 		m.view = viewPlayer

@@ -59,14 +59,14 @@ func TestWindowTitle(t *testing.T) {
 }
 
 // Volume keys before the device's first volume read of the run computed from
-// the cached snapshot: cached 40, the phone set 70 meanwhile, ↑ during
+// the cached snapshot: cached 40, the phone set 70 meanwhile, + during
 // "connecting…" sent VOL:42 and the room dropped from 70 to 42 on connect. The
 // mute waits on the same read (the status reply carries both).
 func TestVolumeKeysWaitForTheLiveVolume(t *testing.T) {
 	st := protocol.NewState()
 	st.Preload(40) // the last run's snapshot
 	m, _, collect := modelWith(st)
-	for _, ev := range []keyEvent{ke(kUp), ke(kDown), kr('+'), kr('-'), kr('m')} {
+	for _, ev := range []keyEvent{kr('+'), kr('='), kr('-'), kr('_'), kr('m')} {
 		m.key(ev)
 	}
 	m.do("volup")
@@ -82,9 +82,9 @@ func TestVolumeKeysWaitForTheLiveVolume(t *testing.T) {
 	// the live read: the phone's 70 (a connected tunnel, first status reply)
 	connect(st)
 	st.ApplyStatus("NET", false, 70, true)
-	m.key(ke(kUp))
+	m.key(kr('+'))
 	if got := wire(collect()); !slices.Equal(got, []string{"VOL:72"}) {
-		t.Errorf("↑ after the live read sent %v, want [VOL:72]", got)
+		t.Errorf("+ after the live read sent %v, want [VOL:72]", got)
 	}
 	m.key(kr('m'))
 	if got := wire(collect()); !slices.Equal(got, []string{"MUT:1"}) {
@@ -94,7 +94,7 @@ func TestVolumeKeysWaitForTheLiveVolume(t *testing.T) {
 	// wait in the queue until the worker dropped it, with the rail moved
 	m.dispatch(logicMsg{})
 	st.Disconnect()
-	for _, ev := range []keyEvent{kr('-'), ke(kUp), kr('m')} {
+	for _, ev := range []keyEvent{kr('-'), kr('+'), kr('m')} {
 		m.key(ev)
 	}
 	if got := collect(); len(got) != 0 {

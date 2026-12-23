@@ -115,7 +115,13 @@ type model struct {
 	sp     *spotify.Client
 	search searchState
 	// what is playing (now.go), its cover as drawn (art.go) and its colour
-	now      nowState
+	now nowState
+	// nextShown is how many rows of "Up next" the last render drew: with none
+	// on screen there is nothing to pick from.
+	nextShown int
+	// wheelOff: this run told the terminal not to turn the wheel into arrow
+	// keys (altScroll), so Run tells it to go on doing so at the end.
+	wheelOff bool
 	covers   coverMode
 	artKey   artKey
 	artLines []string

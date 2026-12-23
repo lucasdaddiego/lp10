@@ -25,10 +25,10 @@ $ lp10
   ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
 
   ── Up next ───────────────────────────────────────────────────────────────────────────────────────────────
-  Paranoid                                     Black Sabbath · Paranoid                                 2:48
-  Planet Caravan                               Black Sabbath · Paranoid                                 4:32
+    Paranoid                                   Black Sabbath · Paranoid                                 2:48
+  ▸ Planet Caravan                             Black Sabbath · Paranoid                                 4:32
 
-            space play/pause · ←→ seek · n p next/previous · ↑↓ volume · m mute · / search · ? help · q quit
+                         enter skip to this song · ↑↓ pick another · esc let go · space play/pause · ? help
 ```
 
 `lp10` turns the Arylic LP10 (a LibreWireless / LUCI network streamer) into a
@@ -151,8 +151,9 @@ Spotify ZeroConf answers for its identity.
   the box's secrets). This is the one lp10 command that asks the vendor on its
   own — by design, since that is the question it answers.
 - **Keyboard-only, on purpose** — the mouse is never captured, so the terminal
-  keeps its native text selection and scrolling; every control is a keystroke
-  away (see [Keys](#keys)).
+  keeps its native text selection, and the wheel does nothing: where the
+  terminal would turn it into arrow keys, lp10 switches that off while it runs.
+  Every control is a keystroke away (see [Keys](#keys)).
 - **macOS media keys** — the keyboard's play/pause / next / previous transport
   keys drive the device **system-wide**, even when the terminal isn't focused.
   While lp10 is connected they're consumed (so Music/Spotify on the laptop don't
@@ -200,9 +201,11 @@ The window shows one **view** at a time — **playing**, **search**, **sound** o
 
 | Key | Action |
 |-----|--------|
-| `space` · `enter` | play / pause |
+| `space` | play / pause |
+| `↑` / `↓` | pick a song from "Up next" (Spotify, once logged in); `esc` lets go |
+| `enter` | skip to the picked song; with none picked, play / pause |
 | `n` / `p` | next / previous track |
-| `↑` / `↓` · `+` / `-` | volume ± step (`=` / `_` also work); like `m`, waits — with a notice — until the device has reported its volume this run, so a step is never taken from the last run's cached level |
+| `+` / `-` | volume ± step (`=` / `_` also work); like `m`, waits — with a notice — until the device has reported its volume this run, so a step is never taken from the last run's cached level |
 | `←` / `→` | back / forward 10 seconds (Spotify, once logged in); quick presses add up and are sent as one |
 | `m` | mute / unmute in the device (the level stays where it is) |
 | `s` / `S` | sleep timer: arm / step the countdown (15 · 30 · 45 · 60 · 90 min, then off) / cancel |
@@ -237,8 +240,16 @@ with what is up next under both, across the whole width — the song alone below
 that, and a one-line **mini** view below 9 rows / 58 cols. The song's page is
 100 columns wide at the most; a wider window centres it.
 
+Spotify has no command to jump to a song in its queue, so `enter` on a picked
+one sends "next" as many times as it takes, about a second a song: the playlist,
+the queue and the shuffle order stay as they are. The LP10 can lose one of many
+in a row, so lp10 looks where it landed and sends what is missing.
+
 There's no mouse support — lp10 is keyboard-only, so the terminal's native
-text selection and scrolling stay untouched.
+text selection stays untouched. Many terminals turn the wheel into arrow keys in
+a full-screen program (mode 1007); lp10 asks for the mode, switches it off when
+it is on, and back on when it quits. Terminal.app and tmux do it without that
+mode: there the wheel still moves what the arrows move.
 
 ## Sound
 

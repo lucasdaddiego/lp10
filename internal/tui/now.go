@@ -28,6 +28,9 @@ const (
 	pollPaused  = time.Minute
 	pollRetry   = 30 * time.Second
 	pollLagging = 3 // extra looks while Spotify still names the last song
+	// jumpTimeout is the limit of a jump: Spotify lists 20 songs at the most,
+	// and a skip takes about a second of it (timed live 2026-12-23).
+	jumpTimeout = time.Minute
 	seekStep    = 10 * time.Second
 	seekSettle  = 400 * time.Millisecond // presses this close together are one seek
 	// nextFor is how long the list of what comes next is believed. The phone
@@ -62,6 +65,11 @@ type nowState struct {
 
 	seekDue time.Time // a seek waits for the presses to end (zero: none)
 
+	// the song picked in next ("": none) and the row it was last seen in: the
+	// list moves up under the pick as songs play
+	pickURI string
+	pickAt  int
+
 	coverURL   string // the cover asked for
 	coverRetry bool   // the network kept it away: the next look asks again
 	cover      image.Image
@@ -84,6 +92,10 @@ type (
 		retry    bool // no image, and not for good: the network failed
 	}
 	seekDoneMsg struct{ err error }
+	jumpDoneMsg struct {
+		track spotify.Track
+		err   error
+	}
 )
 
 // getCover fetches a cover; a var so tests reach no network.
@@ -152,7 +164,7 @@ func (m *model) nowTick(s protocol.Snapshot, now time.Time) {
 		return
 	}
 	if !spotifySource(s) {
-		n.pb, n.next, n.due, n.seekDue, n.service = nil, nil, time.Time{}, time.Time{}, s.Service
+		n.pb, n.next, n.due, n.seekDue, n.service, n.pickURI = nil, nil, time.Time{}, time.Time{}, s.Service, ""
 		n.dropLook()
 		return
 	}
@@ -162,10 +174,11 @@ func (m *model) nowTick(s protocol.Snapshot, now time.Time) {
 		title = s.Track.TrackName
 	}
 	if title != n.title && title != "" && (n.pb == nil || n.pb.Track.Name != title) {
-		// a new song: the one Spotify had lined up, or unknown until it answers
-		if n.pb != nil && len(n.next) > 0 && n.next[0].Name == title {
-			n.pb = &spotify.Playback{DeviceID: n.pb.DeviceID, Playing: true, Track: n.next[0]}
-			n.next = n.next[1:]
+		// a new song: one Spotify had lined up (not always the first of them:
+		// a skip can pass several), or unknown until it answers
+		if i := slices.IndexFunc(n.next, func(t spotify.Track) bool { return t.Name == title }); n.pb != nil && i >= 0 {
+			n.pb = &spotify.Playback{DeviceID: n.pb.DeviceID, Playing: true, Track: n.next[i]}
+			n.next = n.next[i+1:]
 			n.at = now
 		} else {
 			n.pb, n.next = nil, nil
@@ -222,9 +235,12 @@ func (m *model) nowTick(s protocol.Snapshot, now time.Time) {
 }
 
 // request runs one Spotify request off the update loop.
-func (m *model) request(f func(context.Context) tea.Msg) {
+func (m *model) request(f func(context.Context) tea.Msg) { m.requestFor(searchTimeout, f) }
+
+// requestFor is request with a limit of its own.
+func (m *model) requestFor(limit time.Duration, f func(context.Context) tea.Msg) {
 	m.pending = append(m.pending, func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), searchTimeout)
+		ctx, cancel := context.WithTimeout(context.Background(), limit)
 		defer cancel()
 		return f(ctx)
 	})
@@ -290,6 +306,84 @@ func (m *model) nowAnswer(msg nowMsg, now time.Time) {
 		n.coverURL, n.coverRetry = "", false // Spotify answered, so the network is back
 	}
 	m.wantCover()
+}
+
+// picked is the row of the picked song in what is up next, or -1.
+func (n *nowState) picked() int {
+	if n.pickURI == "" {
+		return -1
+	}
+	i := spotify.Nearest(n.next, n.pickURI, n.pickAt)
+	if i >= 0 {
+		n.pickAt = i
+	}
+	return i
+}
+
+// movePick is ↑↓ on the player: they pick a song from what is up next. The
+// first press takes the first song, and ↑ from there lets go. With no list to
+// pick from the notice says why, and names the volume keys: the arrows were
+// those once.
+func (m *model) movePick(delta int) {
+	n, s := &m.now, m.st.Snap()
+	switch {
+	case !s.Connected:
+		m.notifyWarn("not connected to the LP10 yet", noticeFor)
+		return
+	case !spotifySource(s):
+		m.notify("only Spotify says what is up next · + − volume", noticeFor)
+		return
+	case !m.sp.CanRead():
+		m.notify("press l to log in to Spotify and see what is up next · + − volume", noticeFor)
+		return
+	case n.pb == nil || len(n.next) == 0:
+		m.notify("nothing up next · + − volume", noticeFor)
+		return
+	case m.nextShown == 0:
+		m.notify("no room for what is up next · make the window taller", noticeFor)
+		return
+	}
+	i := n.picked()
+	if i < 0 {
+		i = 0
+	} else if i += delta; i < 0 {
+		n.pickURI = ""
+		return
+	}
+	n.pickAt = min(i, len(n.next)-1)
+	n.pickURI = n.next[n.pickAt].URI
+}
+
+// jump skips forward to the picked song.
+func (m *model) jump() {
+	n := &m.now
+	i := n.picked()
+	if i < 0 { // it began, or the queue changed, just before the key
+		n.pickURI = ""
+		m.notifyWarn(spotify.ErrNotNext.Error(), noticeFor)
+		return
+	}
+	if m.spotifyHeld() {
+		return
+	}
+	device := m.sendTo()
+	if device == "" {
+		return
+	}
+	track, sp := n.next[i], m.sp
+	n.pickURI = ""
+	m.notify("skipping to "+track.Name+"…", jumpTimeout)
+	m.requestFor(jumpTimeout, func(ctx context.Context) tea.Msg {
+		return jumpDoneMsg{track: track, err: sp.SkipTo(ctx, device, track.URI, i)}
+	})
+}
+
+// jumpAnswer takes the end of a jump, or what stopped it on the way.
+func (m *model) jumpAnswer(msg jumpDoneMsg) {
+	m.search.sending = false
+	m.failNotice(m.asked(msg.err), "skipped to "+msg.track.Name)
+	m.now.nextAt = time.Time{} // the next look reads the list again
+	m.pollSoon(time.Now())
 }
 
 // upNext drops what Spotify pads a short queue with: the song that is

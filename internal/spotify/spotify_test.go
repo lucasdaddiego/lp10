@@ -363,6 +363,86 @@ func TestQueueAndSeek(t *testing.T) {
 	}
 }
 
+// SkipTo sends "next" once for each song up to the one asked for, counted on
+// the list as it is now: the nearest to the row it was seen in when a song is
+// there twice, and nothing at all when it is gone. A skip that Spotify takes
+// and the box does not make is made up for; a refusal ends it.
+func TestSkipTo(t *testing.T) {
+	settle := skipSettle
+	skipSettle = time.Millisecond
+	t.Cleanup(func() { skipSettle = settle })
+	f := newFake(t)
+	c := f.loggedIn(t, "")
+	songs := []string{"now", "a", "b", "c", "a", "d", "e"}
+	var pos, skips, refuseAt int
+	var lost func(skip int) bool // accepted, and without effect
+	f.api = func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/v1/me/player/queue" {
+			var queue []string
+			for _, s := range songs[pos+1:] {
+				queue = append(queue, `{"uri":"`+s+`"}`)
+			}
+			io.WriteString(w, `{"currently_playing":{"uri":"`+songs[pos]+`"},"queue":[`+strings.Join(queue, ",")+`]}`)
+			return
+		}
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/me/player/next" || r.URL.Query().Get("device_id") != "d" {
+			t.Errorf("sent %s %s", r.Method, r.URL)
+		}
+		if skips++; skips == refuseAt {
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		if !lost(skips) {
+			pos++
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}
+	none := func(int) bool { return false }
+	for _, tc := range []struct {
+		name, uri string
+		at        int
+		lost      func(int) bool
+		pos       int
+		skips     int
+		err       error
+	}{
+		{"two on", "b", 1, none, 2, 2, nil},
+		{"wrong row, right song", "c", 0, none, 3, 3, nil},
+		{"the first of two", "a", 0, none, 1, 1, nil},
+		{"gone", "gone", 0, none, 0, 0, ErrNotNext},
+		{"one lost on the way", "e", 5, func(n int) bool { return n == 3 }, 6, 7, nil},
+		{"one lost in each of two rounds", "e", 5, func(n int) bool { return n == 3 || n == 7 }, 6, 8, nil},
+		{"all lost", "b", 1, func(int) bool { return true }, 0, 6, errSkipShort},
+	} {
+		pos, skips, lost = 0, 0, tc.lost
+		if err := c.SkipTo(context.Background(), "d", tc.uri, tc.at); !errors.Is(err, tc.err) || skips != tc.skips || pos != tc.pos {
+			t.Errorf("%s: %v at %d after %d skips, want %v at %d after %d", tc.name, err, pos, skips, tc.err, tc.pos, tc.skips)
+		}
+	}
+	pos, skips, lost, refuseAt = 0, 0, none, 2
+	var wait *WaitError
+	if err := c.SkipTo(context.Background(), "d", "c", 2); !errors.As(err, &wait) || skips != 2 {
+		t.Errorf("refused on the way: %v after %d skips, want the wait after 2", err, skips)
+	}
+	skips = 0
+	if err := c.SkipTo(context.Background(), "", "a", 0); !errors.Is(err, ErrNoDevice) || skips != 0 {
+		t.Errorf("no device: %v after %d skips", err, skips)
+	}
+}
+
+// With a song in the list twice, the row it was picked in tells which.
+func TestNearest(t *testing.T) {
+	list := []Track{{URI: "a"}, {URI: "b"}, {URI: "a"}}
+	for _, tc := range []struct {
+		uri      string
+		at, want int
+	}{{"a", 0, 0}, {"a", 1, 0}, {"a", 2, 2}, {"a", 9, 2}, {"b", 0, 1}, {"c", 0, -1}} {
+		if got := Nearest(list, tc.uri, tc.at); got != tc.want {
+			t.Errorf("Nearest(%q, %d) = %d, want %d", tc.uri, tc.at, got, tc.want)
+		}
+	}
+}
+
 // A login from before lp10 read the playback state keeps working, and says
 // that it cannot read; a new one can, and a refresh does not lose that.
 func TestScopeOfTheLogin(t *testing.T) {
