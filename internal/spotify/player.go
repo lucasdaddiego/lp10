@@ -21,6 +21,7 @@ type Track struct {
 	URI, Name, Artists, Album string
 	Duration                  time.Duration
 	Cover                     string // https address of the largest cover, "" when there is none
+	AlbumURI                  string
 }
 
 // Link is the item's page on open.spotify.com ("" for one that has none).
@@ -54,6 +55,7 @@ type apiItem struct {
 		Name string `json:"name"`
 	} `json:"artists"`
 	Album struct {
+		URI    string     `json:"uri"`
 		Name   string     `json:"name"`
 		Images []apiImage `json:"images"`
 	} `json:"album"`
@@ -75,6 +77,7 @@ func (it *apiItem) track() Track {
 		URI: protocol.Bounded(it.URI, 100), Name: protocol.Bounded(it.Name, maxField),
 		Artists: protocol.Bounded(strings.Join(names, ", "), maxField), Album: protocol.Bounded(it.Album.Name, maxField),
 		Duration: time.Duration(max(it.DurationMS, 0)) * time.Millisecond,
+		AlbumURI: protocol.Bounded(it.Album.URI, 100),
 	}
 	for _, img := range append(it.Album.Images, it.Images...) { // widest first
 		if strings.HasPrefix(img.URL, "https://") {
@@ -196,13 +199,15 @@ var (
 	skipRounds = 3
 )
 
-// SkipTo skips forward to the song uri, seen at row at of UpNext. Spotify has
-// no command for that, so it is "next" as often as it takes: the playlist, the
-// queue and the shuffle order stay what they are, which starting the song by
-// itself would not leave them. The list is read again first, because one count
-// too many or too few is the wrong song. And it is read again after: of eight
-// skips in a row, all of them accepted, the box made seven (seen live
-// 2026-12-23), so what is missing then is skipped too.
+// SkipTo goes forward to the song uri, seen at row at of UpNext, and leaves
+// the playlist, the queue and the order of the songs what they are. Spotify's
+// own app names the song in its "next"; the public API has no such thing. So
+// the song is started inside its album or playlist when that is sure to keep
+// the order (startInContext), and is otherwise reached by "next" as often as
+// it takes. The list is read again first, because one count too many or too
+// few is the wrong song. And it is read again after: of eight skips in a row,
+// all of them accepted, the box made seven (seen live 2026-12-23), so what is
+// missing then is skipped too.
 func (c *Client) SkipTo(ctx context.Context, deviceID, uri string, at int) error {
 	if deviceID == "" {
 		return ErrNoDevice
@@ -214,6 +219,11 @@ func (c *Client) SkipTo(ctx context.Context, deviceID, uri string, at int) error
 	i := Nearest(list, uri, at)
 	if i < 0 {
 		return ErrNotNext
+	}
+	if i > 0 { // one "next" passes no other song
+		if started, err := c.startInContext(ctx, deviceID, list[i], i+1); started || err != nil {
+			return err
+		}
 	}
 	for range skipRounds {
 		for range i + 1 {
@@ -230,6 +240,87 @@ func (c *Client) SkipTo(ctx context.Context, deviceID, uri string, at int) error
 		}
 	}
 	return errSkipShort
+}
+
+// startInContext starts t at its place in the album or playlist that plays,
+// one command for any distance, and reports whether it did. It does so only
+// when the songs then go on as listed: not with shuffle on, where Spotify
+// makes a new order, and only for a song that is known to be in there (one
+// from the queue, or that Spotify added, may not be). An album is named by
+// the song. A playlist has to be read, which is worth it only while that is
+// fewer requests than the skips it saves; one that may not be read is skipped
+// through as well.
+func (c *Client) startInContext(ctx context.Context, deviceID string, t Track, skips int) (started bool, err error) {
+	var r struct {
+		Shuffle bool `json:"shuffle_state"`
+		Context struct {
+			URI string `json:"uri"`
+		} `json:"context"`
+	}
+	r.Shuffle = true // unless Spotify says that it is off
+	if err := c.call(ctx, http.MethodGet, "/v1/me/player", url.Values{}, nil, &r); err != nil {
+		return false, onlyWait(err)
+	}
+	if r.Shuffle || r.Context.URI == "" {
+		return false, nil
+	}
+	if id, ok := strings.CutPrefix(r.Context.URI, "spotify:playlist:"); ok {
+		if in, err := c.inPlaylist(ctx, id, t.URI, skips); !in {
+			return false, onlyWait(err)
+		}
+	} else if r.Context.URI != t.AlbumURI {
+		return false, nil
+	}
+	err = c.command(ctx, http.MethodPut, "/v1/me/player/play", deviceID, url.Values{},
+		map[string]any{"context_uri": r.Context.URI, "offset": map[string]string{"uri": t.URI}})
+	if err != nil {
+		return false, onlyWait(err)
+	}
+	there, _, err := c.landed(ctx, t.URI)
+	if !there && err == nil {
+		err = errSkipShort
+	}
+	return true, err
+}
+
+// onlyWait keeps Spotify's 429 and drops any other error: the skips that
+// come instead say what is wrong, if it is wrong for them too.
+func onlyWait(err error) error {
+	if wait, ok := errors.AsType[*WaitError](err); ok {
+		return wait
+	}
+	return nil
+}
+
+// playlistPage is the most songs Spotify gives of a playlist at a time.
+const playlistPage = 50
+
+// inPlaylist reports whether uri is in the playlist, or false when that takes
+// maxPages requests or more to know.
+func (c *Client) inPlaylist(ctx context.Context, id, uri string, maxPages int) (bool, error) {
+	for page := range maxPages {
+		var r struct {
+			Total int `json:"total"`
+			Items []struct {
+				Item struct {
+					URI string `json:"uri"`
+				} `json:"item"`
+			} `json:"items"`
+		}
+		q := url.Values{"fields": {"total,items(item(uri))"}, "limit": {strconv.Itoa(playlistPage)}, "offset": {strconv.Itoa(page * playlistPage)}}
+		if err := c.call(ctx, http.MethodGet, "/v1/playlists/"+url.PathEscape(id)+"/items", q, nil, &r); err != nil {
+			return false, err
+		}
+		for _, it := range r.Items {
+			if it.Item.URI == uri {
+				return true, nil
+			}
+		}
+		if pages := (r.Total + playlistPage - 1) / playlistPage; page+1 >= pages || pages >= maxPages {
+			return false, nil
+		}
+	}
+	return false, nil
 }
 
 // landed waits for the skips to settle and says whether uri plays, or else

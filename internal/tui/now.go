@@ -372,6 +372,9 @@ func (m *model) jump() {
 	}
 	track, sp := n.next[i], m.sp
 	n.pickURI = ""
+	if i > 0 { // the very next song passes no other
+		m.startHush(track.Name)
+	}
 	m.notify("skipping to "+track.Name+"…", jumpTimeout)
 	m.requestFor(jumpTimeout, func(ctx context.Context) tea.Msg {
 		return jumpDoneMsg{track: track, err: sp.SkipTo(ctx, device, track.URI, i)}
@@ -381,6 +384,7 @@ func (m *model) jump() {
 // jumpAnswer takes the end of a jump, or what stopped it on the way.
 func (m *model) jumpAnswer(msg jumpDoneMsg) {
 	m.search.sending = false
+	m.hush.over = true
 	m.failNotice(m.asked(msg.err), "skipped to "+msg.track.Name)
 	m.now.nextAt = time.Time{} // the next look reads the list again
 	m.pollSoon(time.Now())

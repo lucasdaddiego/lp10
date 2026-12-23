@@ -180,7 +180,9 @@ func (m *model) do(action string) {
 	case "voldn":
 		m.adjustVol(-m.cfg.VolStep)
 	case "mute":
-		// A real mute in the MCU: the volume stays where it is.
+		// A real mute in the MCU: the volume stays where it is. From here on
+		// it is the user's, not a jump's.
+		m.hush.on = false
 		if m.st.ToggleMute() {
 			m.send(tunnel.MuteCode, 1)
 			m.notify("muted", noticeFor)
@@ -227,6 +229,7 @@ func (m *model) dispatch(msg tea.Msg) (tea.Model, tea.Cmd) {
 		now := time.Now()
 		m.trackConnection(s, now)
 		m.nowTick(s, now)
+		m.hushTick(s, now)
 		m.sleepFire(now, s) // after the connect summary, so a timer it cancels keeps the notice line
 		// The window title rides View (tea.View.WindowTitle under bubbletea v2),
 		// so the tick only has to keep the cached string current.

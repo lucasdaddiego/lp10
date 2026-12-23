@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -385,6 +386,10 @@ func TestSkipTo(t *testing.T) {
 			io.WriteString(w, `{"currently_playing":{"uri":"`+songs[pos]+`"},"queue":[`+strings.Join(queue, ",")+`]}`)
 			return
 		}
+		if r.Method == http.MethodGet && r.URL.Path == "/v1/me/player" {
+			io.WriteString(w, `{"shuffle_state":true,"context":{"uri":"spotify:playlist:p"}}`)
+			return
+		}
 		if r.Method != http.MethodPost || r.URL.Path != "/v1/me/player/next" || r.URL.Query().Get("device_id") != "d" {
 			t.Errorf("sent %s %s", r.Method, r.URL)
 		}
@@ -427,6 +432,94 @@ func TestSkipTo(t *testing.T) {
 	skips = 0
 	if err := c.SkipTo(context.Background(), "", "a", 0); !errors.Is(err, ErrNoDevice) || skips != 0 {
 		t.Errorf("no device: %v after %d skips", err, skips)
+	}
+}
+
+// With shuffle off a song further on is started inside its album or playlist
+// when it is known to be in there, for one command and no song in between.
+// Whatever stands in the way of that, the skips still get there.
+func TestSkipToStartsInTheContext(t *testing.T) {
+	settle := skipSettle
+	skipSettle = time.Millisecond
+	t.Cleanup(func() { skipSettle = settle })
+	f := newFake(t)
+	c := f.loggedIn(t, "")
+	songs := []string{"now", "a", "b", "c", "d"}
+	var player, body string
+	var total, pos, skips, pages, playStatus, pageStatus int
+	f.api = func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /v1/me/player/queue":
+			var queue []string
+			for _, s := range songs[pos+1:] {
+				queue = append(queue, `{"uri":"`+s+`","album":{"uri":"spotify:album:x"}}`)
+			}
+			io.WriteString(w, `{"currently_playing":{"uri":"`+songs[pos]+`"},"queue":[`+strings.Join(queue, ",")+`]}`)
+		case "GET /v1/me/player":
+			io.WriteString(w, player)
+		case "GET /v1/playlists/p/items":
+			pages++
+			if pageStatus != 0 {
+				w.WriteHeader(pageStatus)
+				return
+			}
+			items := `{"item":{"uri":"other"}}`
+			if r.URL.Query().Get("offset") == "50" {
+				items = `{"item":null},{"item":{"uri":"d"}}`
+			}
+			fmt.Fprintf(w, `{"total":%d,"items":[%s]}`, total, items)
+		case "PUT /v1/me/player/play":
+			b, _ := io.ReadAll(r.Body)
+			body = r.URL.Query().Get("device_id") + " " + string(b)
+			if playStatus != 0 {
+				w.WriteHeader(playStatus)
+				return
+			}
+			pos = 4
+			w.WriteHeader(http.StatusNoContent)
+		case "POST /v1/me/player/next":
+			skips++
+			pos++
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			t.Errorf("sent %s %s", r.Method, r.URL)
+		}
+	}
+	const album, list = `{"shuffle_state":false,"context":{"uri":"spotify:album:x"}}`, `{"shuffle_state":false,"context":{"uri":"spotify:playlist:p"}}`
+	for _, tc := range []struct {
+		name, player           string
+		total                  int
+		playStatus, pageStatus int
+		pages, skips           int
+		wait                   bool
+	}{
+		{name: "its album", player: album},
+		{name: "another album", player: `{"shuffle_state":false,"context":{"uri":"spotify:album:y"}}`, skips: 4},
+		{name: "shuffled", player: `{"shuffle_state":true,"context":{"uri":"spotify:album:x"}}`, skips: 4},
+		{name: "shuffle not said", player: `{"context":{"uri":"spotify:album:x"}}`, skips: 4},
+		{name: "no context", player: `{"shuffle_state":false,"context":null}`, skips: 4},
+		{name: "a short playlist", player: list, total: 80, pages: 2},
+		{name: "not in the playlist", player: list, total: 40, pages: 1, skips: 4},
+		{name: "a long playlist", player: list, total: 2139, pages: 1, skips: 4},
+		{name: "a playlist not to be read", player: list, pageStatus: 403, pages: 1, skips: 4},
+		{name: "the start refused", player: album, playStatus: 404, skips: 4},
+		{name: "told to wait", player: album, playStatus: 429, wait: true},
+	} {
+		player, total, playStatus, pageStatus = tc.player, tc.total, tc.playStatus, tc.pageStatus
+		pos, skips, pages, body = 0, 0, 0, ""
+		err := c.SkipTo(context.Background(), "dev", "d", 3)
+		var wait *WaitError
+		if errors.As(err, &wait) != tc.wait || !tc.wait && (err != nil || pos != 4) || skips != tc.skips || pages != tc.pages {
+			t.Errorf("%s: %v at %d, %d skips, %d pages; want %d and %d", tc.name, err, pos, skips, pages, tc.skips, tc.pages)
+		}
+		if tc.name == "its album" && body != `dev {"context_uri":"spotify:album:x","offset":{"uri":"d"}}` {
+			t.Errorf("the start sent %s", body)
+		}
+	}
+	// the very next song is one "next", with nothing asked
+	player, pos, skips, body = album, 0, 0, ""
+	if err := c.SkipTo(context.Background(), "dev", "a", 0); err != nil || skips != 1 || body != "" {
+		t.Errorf("the next song: %v, %d skips, start %q", err, skips, body)
 	}
 }
 

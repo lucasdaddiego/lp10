@@ -240,10 +240,14 @@ with what is up next under both, across the whole width — the song alone below
 that, and a one-line **mini** view below 9 rows / 58 cols. The song's page is
 100 columns wide at the most; a wider window centres it.
 
-Spotify has no command to jump to a song in its queue, so `enter` on a picked
-one sends "next" as many times as it takes, about a second a song: the playlist,
-the queue and the shuffle order stay as they are. The LP10 can lose one of many
-in a row, so lp10 looks where it landed and sends what is missing.
+`enter` on a picked song leaves the playlist, the queue and the order of the
+songs as they are. Spotify's public API has no command to jump to a song in the
+queue, so lp10 does one of two things. With shuffle off, and a song that is in
+the album or (short) playlist that plays, it starts the song there: one command.
+Otherwise it sends "next" as many times as it takes, about a second a song, with
+the LP10 muted until the song is there. The LP10 can lose one of many in a row,
+so lp10 looks where it landed and sends what is missing. It unmutes when the
+jump ends, fails, or lp10 quits; if lp10 is killed on the way, `m` unmutes.
 
 There's no mouse support — lp10 is keyboard-only, so the terminal's native
 text selection stays untouched. Many terminals turn the wheel into arrow keys in

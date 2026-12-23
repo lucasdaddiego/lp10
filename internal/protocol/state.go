@@ -465,6 +465,15 @@ func (st *State) ToggleMute() bool {
 	return st.muted
 }
 
+// SetMute sets the local mute to what the device is being told, with
+// ToggleMute's echo hold.
+func (st *State) SetMute(muted bool) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.muted = muted
+	st.muteHold = time.Now().Add(MuteHoldDuration)
+}
+
 // ---- EQ / tone control state ----
 
 // ApplyTunnel records a device-reported control value, unless that control was

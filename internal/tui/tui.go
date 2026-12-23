@@ -139,6 +139,7 @@ func Run(cfg config.Config) (int, error) {
 	signal.Stop(sigCh)
 	stopKeys()
 
+	m.quitHush() // Close writes what is queued
 	background.Close(workers.DrainTimeout)
 	fmt.Fprint(os.Stdout, "\x1b]0;\x07") // reset the terminal title
 	if m.wheelOff {
