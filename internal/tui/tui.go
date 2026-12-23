@@ -16,6 +16,7 @@ import (
 	"github.com/lucasdaddiego/lp10/internal/config"
 	"github.com/lucasdaddiego/lp10/internal/mediakey"
 	"github.com/lucasdaddiego/lp10/internal/protocol"
+	"github.com/lucasdaddiego/lp10/internal/spotify"
 	"github.com/lucasdaddiego/lp10/internal/sweep"
 	"github.com/lucasdaddiego/lp10/internal/workers"
 )
@@ -65,6 +66,7 @@ func Run(cfg config.Config) (int, error) {
 
 	m := newModel(st, cfg, background.Commands)
 	m.baseline = sweep.Load(config.SweepPath(cfg)) // the last `lp10 sweep`, for the diagnostics' since-sweep row
+	m.sp = spotify.New(config.SpotifyPath())
 	// The alt screen and window title ride tea.View under bubbletea v2 (see
 	// model.View). The frame rate is capped well under the default 60: the
 	// renderer re-parses the whole frame on every flush whether or not it

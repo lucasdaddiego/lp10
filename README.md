@@ -1,7 +1,7 @@
 # lp10
 
 > One command, one screen — a terminal player and equalizer for the **Arylic LP10**
-> network audio streamer, driven over the device's own `:2018` control channel. No ssh, no login.
+> network audio streamer, driven over the device's own `:2018` control channel. No ssh, and no login unless you want Spotify search.
 
 [![CI](https://github.com/lucasdaddiego/lp10/actions/workflows/ci.yml/badge.svg)](https://github.com/lucasdaddiego/lp10/actions/workflows/ci.yml)
 [![Go Report Card](https://goreportcard.com/badge/github.com/lucasdaddiego/lp10)](https://goreportcard.com/report/github.com/lucasdaddiego/lp10)
@@ -13,7 +13,7 @@
 ```
 $ lp10
 ┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
-┃  ♪ LP10 · Living  ● 21:10                         Network  1 player  2 equalizer  3 diagnostics  ┃
+┃  ♪ LP10 · Living  ● 21:10               Network  1 player  2 equalizer  3 diagnostics  4 search  ┃
 ┃  connected · firmware AR241CP_8747.29.2 · MCU 29 · Spotify eSDK 3.216.31                         ┃
 ┃                                                                                                  ┃
 ┃  nothing playing                                                                                 ┃
@@ -24,13 +24,13 @@ $ lp10
 ┃   ◀◀   play   ▶▶                                                     vol ━━━━━━━●── 83%   mute   ┃
 ┃                                                                                                  ┃
 ┃                                                                                                  ┃
-┃                   space play/pause · ↑↓ volume · m mute · s sleep · 1-3 views · ? help · q quit  ┃
+┃        space play/pause · ↑↓ volume · m mute · s sleep · / search · 1-4 views · ? help · q quit  ┃
 ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
 ```
 
 `lp10` turns the Arylic LP10 (a LibreWireless / LUCI network streamer) into a
-live terminal dashboard — a player, an equalizer and a diagnostics read-out,
-one view at a time — from a single Go executable. No companion app, no
+live terminal dashboard — a player, an equalizer, a diagnostics read-out and a
+Spotify search, one view at a time — from a single Go executable. No companion app, no
 browser, no background daemon, no password: run `lp10`, get one screen.
 
 Since firmware `AR241CP_8747` (the vendor's 2026-09-30 OTA) the box has no
@@ -49,12 +49,16 @@ Spotify ZeroConf answers for its identity.
   carries none of them, so the art panel is a procedural plasma motif (moving
   while playing, frozen when paused). The title and artist are clickable
   (OSC 8) and open a Spotify search.
-- **Three views, one screen** — `1` player · `2` equalizer · `3` diagnostics,
+- **Four views, one screen** — `1` player · `2` equalizer · `3` diagnostics ·
+  `4` search,
   named in the header strip (full names, then short names, then bare numerals
   as the width shrinks); `tab` cycles them, `esc` returns to the player, `?` is
   a help page with every key. Playback keys work from every view, so a track
   can be paused from the diagnostics. The player's footer shows a second page
   of the rarer keys for four seconds in every sixteen.
+- **Spotify search** (`/` or `4`) — type a song, pick it, and it plays on the LP10
+  this lp10 is connected to. Optional: it needs Spotify Premium and a one-time
+  login, made inside the view (see [Spotify search](#spotify-search)).
 - **A notice line** under the header, in every view — a volume step names the
   level, mute says so, the sleep timer reports its state, and a lost
   connection warns. On connect it greets with what the box says about itself:
@@ -105,7 +109,8 @@ Spotify ZeroConf answers for its identity.
   `_spotify-connect._tcp` and answers an unauthenticated `getInfo` on the
   advertised port (the port is per engine — 9095 for the Pro one, 9096 for the
   legacy HiFi one — so it is taken from the SRV record every time, never
-  remembered). It says whether the engine is *actually up*, on which eSDK
+  remembered; when mDNS draws no answer, lp10 asks the box on those two). It says
+  whether the engine is *actually up*, on which eSDK
   build, and — when the engine reports it — who is signed in; "not advertised"
   means no engine is running.
 - **Sleep timer** — `s` arms a "pause in N minutes" countdown (15 → 30 → 45 →
@@ -159,7 +164,7 @@ Spotify ZeroConf answers for its identity.
 ## Install
 
 Requires **macOS or Linux** and a recent **Go** toolchain (1.27+). Nothing
-else at runtime — no ssh client, no secret store, no password to set up.
+else at runtime — no ssh client, no password to set up.
 
 ```sh
 # Build a stripped release ./lp10 and link it from ~/.bin (make sure ~/.bin is on your PATH).
@@ -172,13 +177,14 @@ lp10
 ## Keys
 
 The screen shows one **view** at a time — the **player**, the **equalizer**,
-or the **diagnostics** — named in the header's view strip with the one on show
-lit. `1`–`3` jump straight to a view, `tab` cycles them, `esc` returns to the
+the **diagnostics** or the **search** — named in the header's view strip with the one on show
+lit. `1`–`4` jump straight to a view, `tab` cycles them, `esc` returns to the
 player, and `?` opens a help page listing everything below.
 
 | Key | Action |
 |-----|--------|
-| `1` · `2` · `3` | player · equalizer · diagnostics |
+| `1` · `2` · `3` · `4` | player · equalizer · diagnostics · search |
+| `/` | also opens the search |
 | `tab` / `shift-tab` | next view |
 | `esc` | back to the player |
 | `?` | help page (a second `?` closes it) |
@@ -257,6 +263,35 @@ the last-known values are restored instantly from cache on launch.
 > **Heads-up:** a low **Max Volume** is what makes the Bluetooth remote and
 > Spotify seem unable to turn the volume up (they hit the cap). Set it to 100
 > for the full range.
+
+## Spotify search
+
+`/` (or `4`) opens the search. The first time, the view walks through two steps,
+both inside lp10:
+
+1. **Client ID.** Spotify wants every app registered, and lp10 ships without a
+   registration of its own. In the
+   [Spotify dashboard](https://developer.spotify.com/dashboard) create an app
+   (any name, tick *Web API*) with the redirect URI
+   `http://127.0.0.1:8888/callback`, and paste its Client ID. The client secret
+   is not needed.
+2. **Login.** `enter` opens Spotify's page in the browser, and lp10 carries on
+   when you agree. No browser on this machine, or lp10 over ssh? Click the link
+   lp10 shows, or copy it with `c`, and open it anywhere. That browser ends on
+   a `127.0.0.1` page that cannot load: copy the page's address and paste it
+   into lp10.
+
+After that: type, `enter` to search, `↑` / `↓` to select, `enter` to play. In this
+view letters are text, so the playback hotkeys rest; `ctrl+u` clears the text and
+`ctrl+l` logs out. Spotify returns at most ten songs per search and lets a login
+live 180 days, after which lp10 asks for it again.
+
+The song goes to the LP10 on the other end of the tunnel and to no other
+speaker: lp10 reads the Spotify device ID from the box's own ZeroConf answer and
+names it in the request. If Spotify does not list the box for your account
+(someone else used it last, say), lp10 says so: pick the LP10 once in the Spotify
+app. The box streams from Spotify by itself, so the music goes on when lp10
+quits.
 
 ## Diagnostics
 
@@ -388,7 +423,7 @@ framing and no auth (TEARDOWN §6.3):
 
 > **lp10 is built for a trusted home LAN, and only that.**
 
-- **No login, no stored secret.** The box's control tunnel has no auth, so lp10
+- **No login for the box.** The box's control tunnel has no auth, so lp10
   holds no password, key or token, and nothing it reads needs one. The config
   file holds only a host, a label, a volume step, the discovery switch and a
   theme.
@@ -400,9 +435,17 @@ framing and no auth (TEARDOWN §6.3):
   frames, mDNS names, LSSDP and ZeroConf answers, the vendor's replies — is
   control-stripped and bounded before it reaches the terminal, so a hostile
   answer cannot inject an escape sequence or widen the frame.
-- **What leaves the LAN.** Only `u` in the diagnostics (one manifest request)
-  and `lp10 sweep` (the manifest, the vendor's app index and one `HEAD` of the
-  newest bundle). Each manifest request carries a random synthetic
+- **The Spotify login is optional, and it is a secret.** With it, lp10 keeps a
+  refresh token in `~/.local/state/lp10/spotify.json` (readable by you alone).
+  Whoever has that file can search and start or stop playback on your account,
+  nothing more: that is the one scope lp10 asks for. lp10 never sees the
+  password. The login's return address listens on 127.0.0.1 only, only while a
+  login waits, and takes only an answer to that login. `ctrl+l` deletes the
+  token; to revoke it everywhere, remove the app in your Spotify account.
+- **What leaves the LAN.** The Spotify search, once set up (your searches and
+  the songs you start). Otherwise only `u` in the diagnostics (one manifest
+  request) and `lp10 sweep` (the manifest, the vendor's app index and one
+  `HEAD` of the newest bundle). Each manifest request carries a random synthetic
   `deviceId`, never the box's MAC or serial. Nothing else lp10 does reaches
   past the LAN.
 
@@ -507,6 +550,7 @@ internal/config/        config file (retired-key warnings), paths, typed snapsho
 internal/protocol/      the shared domain State, the typed Track, sanitising of every device string
 internal/tunnel/        the :2018 protocol: player and EQ codes, the one allowlist (Wire), frame parsing
 internal/discovery/     mDNS discovery, the LSSDP (UDP:1800) probe and fallback, Spotify ZeroConf
+internal/spotify/       the optional Spotify Web API client: PKCE login, search, play on one device
 internal/workers/       the tunnel worker (seed, poll, commands, volume bridge), the LSSDP / ZeroConf / OTA probes, persistence
 internal/mediakey/      macOS media-key event tap (play/next/prev system-wide)
 internal/atomicfile/    temp-sibling + fsync + rename writes for the persisted state

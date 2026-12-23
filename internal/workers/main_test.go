@@ -31,6 +31,7 @@ func TestMain(m *testing.M) {
 	}
 	os.Setenv("LP10_STATE_DIR", dir)
 	zcFind = advertisedZC
+	zcPorts = nil // no direct asks either; TestZCDirect sets its own
 	code := m.Run()
 	os.RemoveAll(dir)
 	os.Exit(code)

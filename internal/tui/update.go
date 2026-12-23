@@ -97,9 +97,11 @@ func (m *model) send(code string, val int) {
 }
 
 // syncViews tells the probe workers whether anyone is looking at what LSSDP
-// and ZeroConf find (only the diagnostics show them).
+// and ZeroConf find: the diagnostics show them, and the search view needs the
+// box's Spotify device ID until it has it.
 func (m *model) syncViews() {
-	m.st.SetProbeQuiet(m.view != viewDiag)
+	wanted := m.view == viewDiag || m.view == viewSearch && m.st.SpotifyDevice() == ""
+	m.st.SetProbeQuiet(!wanted)
 }
 
 func (m *model) adjustVol(delta int) {
@@ -178,7 +180,12 @@ func (m *model) do(action string) {
 
 // Update is the Bubble Tea message loop.
 func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	return m.dispatch(msg)
+	next, cmd := m.dispatch(msg)
+	if len(m.pending) > 0 {
+		cmd = tea.Batch(append(m.pending, cmd)...)
+		m.pending = nil
+	}
+	return next, cmd
 }
 
 // dispatch handles one message. KeyReleaseMsg is deliberately not handled:
@@ -232,7 +239,14 @@ func (m *model) dispatch(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Quit
 		}
 		return m, nil
+	case searchDoneMsg, playDoneMsg, loginDoneMsg:
+		m.searchMsg(msg)
+		return m, nil
 	case tea.PasteMsg:
+		if m.view == viewSearch && !m.miniMode() {
+			m.searchPaste(msg.Content)
+			return m, nil
+		}
 		// Bracketed paste: a few hotkeys drive the views as if typed; anything
 		// else — a link, a line of text — is dropped with a notice (pasteEvents).
 		evs := pasteEvents(msg.Content)

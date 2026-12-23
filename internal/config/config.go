@@ -290,6 +290,17 @@ func SweepPath(cfg Config) string {
 	return statePath("sweep", cfg)
 }
 
+// SpotifyPath is the Spotify login file (client ID and refresh token) under
+// the state dir, or "" when there is none. It belongs to the user, not to one
+// box, so it carries no host.
+func SpotifyPath() string {
+	d := StateDir()
+	if d == "" {
+		return ""
+	}
+	return filepath.Join(d, "spotify.json")
+}
+
 func clampVol(v int) int {
 	if v < 1 {
 		return 1

@@ -59,6 +59,8 @@ func (m *model) viewContent() string {
 		body = m.renderEQ(W)
 	case viewDiag:
 		body = m.renderDiagnostic(m.st.DiagnosticView(), now, W)
+	case viewSearch:
+		body = m.renderSearch(W)
 	case viewHelp:
 		body = m.renderHelp(W)
 	default:
@@ -378,7 +380,7 @@ func frameBody(content, tail []string, h int, center bool) []string {
 
 // headerRow is the one row every view shares: the device name and the
 // connection light on the left; on the right the view strip (1 player …
-// 3 diagnostics, the one on show lit), the source read-out when the player
+// 4 search, the one on show lit), the source read-out when the player
 // has no other place for it (the compact layout), and the "Vol" label over
 // the full player's volume rail (showVol).
 func (m *model) headerRow(s protocol.Snapshot, now time.Time, W int, showVol bool) string {
@@ -436,14 +438,26 @@ func (m *model) headerRow(s protocol.Snapshot, now time.Time, W int, showVol boo
 	// its own — the source read-out, each taking the room left.
 	right, rightW := vol, volW
 	room := W - leftW - 2
-	if strip, sw := m.viewStrip(room - rightW - btoi(rightW > 0)*2); sw > 0 {
+	source := ""
+	if s.Connected && m.view == viewPlayer && !full {
+		source = SourceName(s)
+	}
+	stripRoom := room - rightW - btoi(rightW > 0)*2
+	strip, sw := m.viewStrip(stripRoom)
+	if source != "" {
+		// shorter view names, but never bare numerals, make room for the source
+		if short, w := m.viewStrip(stripRoom - min(DispW(source), sourceReserve) - 2); w > numeralsW {
+			strip, sw = short, w
+		}
+	}
+	if sw > 0 {
 		if rightW > 0 {
 			right, rightW = strip+"  "+right, sw+2+rightW
 		} else {
 			right, rightW = strip, sw
 		}
 	}
-	if q := SourceName(s); q != "" && s.Connected && m.view == viewPlayer && !full {
+	if q := source; q != "" {
 		if qroom := room - rightW - btoi(rightW > 0)*2; qroom >= 8 {
 			var qStyled string
 			var qW int
@@ -512,8 +526,13 @@ func (m *model) viewStrip(room int) (string, int) {
 	return "", 0
 }
 
+const (
+	numeralsW     = 3*numberedViews - 2 // "1  2  3  4"
+	sourceReserve = 16                  // the most columns the strip gives up for the source
+)
+
 // viewShort are the strip's labels for widths the full names overflow.
-var viewShort = [...]string{"play", "eq", "diag"}
+var viewShort = [...]string{"play", "eq", "diag", "search"}
 
 // Now-playing marquee tuning: a line wider than its column scrolls horizontally,
 // looping with a gap and pausing briefly at the start so the head stays readable.
@@ -854,8 +873,9 @@ func (m *model) controlsRow(s protocol.Snapshot, now time.Time, W int, withVol b
 // the line mid-word. Every view is reachable from the strip, so the footer
 // names the player's own keys and how to get help, not every other view.
 var playerHints = []string{
-	"space play/pause · n p next/previous · ↑↓ volume · m mute · s sleep · 1-3 views · ? help · q quit",
-	"space play/pause · ↑↓ volume · m mute · s sleep · 1-3 views · ? help · q quit",
+	"space play/pause · n p next/previous · ↑↓ volume · m mute · s sleep · / search · 1-4 views · ? help · q quit",
+	"space play/pause · ↑↓ volume · m mute · s sleep · / search · 1-4 views · ? help · q quit",
+	"space play · ↑↓ volume · m mute · s sleep · / search · ? help · q quit",
 	"space play · ↑↓ volume · m mute · s sleep · ? help · q quit",
 	"space play · ↑↓ vol · m mute · s sleep · ? help · q quit",
 	"space play · ↑↓ vol · ? help · q quit",

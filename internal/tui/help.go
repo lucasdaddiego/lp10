@@ -10,7 +10,7 @@ var helpGroups = []struct {
 	keys  [][2]string // key, meaning
 }{
 	{"views", [][2]string{
-		{"1 · 2 · 3", "player · equalizer · diagnostics"},
+		{"1 · 2 · 3 · 4", "player · equalizer · diagnostics · search"},
 		{"tab", "next view"},
 		{"esc", "back to the player (q does the same, then quits from the player)"},
 		{"?", "this page · e i also open their view, and close it again"},
@@ -32,8 +32,14 @@ var helpGroups = []struct {
 		{"↑↓ · ←→", "scroll · page, when the read-out is taller than the terminal"},
 		{"u", "ask the vendor's manifest about updates (the box asks by itself every 4 h)"},
 	}},
+	{"search", [][2]string{
+		{"/", "search Spotify and play on this LP10 (the first time: set up and log in)"},
+		{"enter", "search · then play the selected song"},
+		{"↑↓", "select a song"},
+		{"ctrl+u · ctrl+l", "clear the text · log out of Spotify"},
+	}},
 	{"everywhere", [][2]string{
-		{"playback keys", "work from every view that does not use the letter"},
+		{"playback keys", "work from every view that does not use the letter (search: all are text)"},
 		{"q", "quit, from the player"},
 	}},
 }
@@ -51,7 +57,7 @@ func (m *model) renderHelp(W int) []string {
 		}
 		content = append(content, m.sectionHead(g.title, W))
 		for _, k := range g.keys {
-			key := t.bri.render(padDisp(k[0], 14))
+			key := t.bri.render(padDisp(k[0], 16))
 			content = append(content, clipStyled(key+t.dmr.render(k[1]), W))
 		}
 	}

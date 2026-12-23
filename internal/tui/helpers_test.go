@@ -219,6 +219,8 @@ func (m *model) unframed() []string {
 		return append(lines, m.renderEQ(W)...)
 	case viewDiag:
 		return append(lines, m.renderDiagnostic(m.st.DiagnosticView(), now, W)...)
+	case viewSearch:
+		return append(lines, m.renderSearch(W)...)
 	case viewHelp:
 		return append(lines, m.renderHelp(W)...)
 	}

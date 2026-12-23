@@ -83,7 +83,7 @@ func TestThemeSelection(t *testing.T) {
 	}
 	// the light palette renders every view inside the frame too
 	m.rows, m.cols = 40, 120
-	for _, v := range []view{viewPlayer, viewEQ, viewDiag, viewHelp} {
+	for _, v := range []view{viewPlayer, viewEQ, viewDiag, viewSearch, viewHelp} {
 		m.view = v
 		render(t, m)
 	}

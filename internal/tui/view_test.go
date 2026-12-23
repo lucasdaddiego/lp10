@@ -115,7 +115,7 @@ func TestHeaderRowReconnecting(t *testing.T) {
 func TestHeaderRowSource(t *testing.T) {
 	m, st, _ := makeModel(t)
 	now := time.Now()
-	if got := stripANSI(m.headerRow(st.Snap(), now, 80, false)); !strings.HasSuffix(got, "Spotify  1 player  2 equalizer  3 diagnostics") {
+	if got := stripANSI(m.headerRow(st.Snap(), now, 80, false)); !strings.HasSuffix(got, "Spotify  1 play  2 eq  3 diag  4 search") {
 		t.Errorf("compact header = %q", got)
 	}
 	if got := stripANSI(m.headerRow(st.Snap(), now, 114, true)); strings.Contains(got, "Spotify") || !strings.HasSuffix(got, "Vol  ") {
@@ -124,7 +124,7 @@ func TestHeaderRowSource(t *testing.T) {
 	// a long unknown service clipped into what the strip leaves
 	st.ApplyVendor("a-very-long-vendor-word")
 	got := stripANSI(m.headerRow(st.Snap(), now, 80, false))
-	if !strings.Contains(got, "a-very-long-ven"+GL["ell"]+"  1 player") || DispW(got) != 80 {
+	if !strings.Contains(got, "a-very-long-vendor-wo"+GL["ell"]+"  1 play") || DispW(got) != 80 {
 		t.Errorf("clipped source header = %q (%d wide)", got, DispW(got))
 	}
 	// under 8 columns of room the source gives way to the strip
